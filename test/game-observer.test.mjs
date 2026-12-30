@@ -8,8 +8,28 @@ function polygon(x, y, w, h) {
   return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
 }
 
-const nemesisBoardADef = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-a.json", import.meta.url), "utf8")).board;
-const nemesisBoardBDef = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-b.json", import.meta.url), "utf8")).board;
+const nemesisBoardADef = {
+  boardId: "nemesis-board-a",
+  cameraTracks: {
+    timeTrack: { label: "Time & Self-Destruct Track", bounds: { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1 } },
+    trackLayout: {
+      y: 0.9514,
+      round: [895, 934, 973, 1012, 1051, 1090, 1129, 1192, 1231, 1269, 1308, 1347, 1385, 1424, 1462, 1523],
+      destruction: [96, 137, 174, 236, 274, 313, 369],
+    },
+  },
+};
+const nemesisBoardBDef = {
+  boardId: "nemesis-board-b",
+  cameraTracks: {
+    timeTrack: { label: "Time & Self-Destruct Track", bounds: { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1 } },
+    trackLayout: {
+      y: 0.9632,
+      round: [895, 934, 972, 1011, 1050, 1089, 1128, 1190, 1229, 1268, 1307, 1346, 1385, 1423, 1462, 1520],
+      destruction: [99, 138, 177, 237, 275, 314, 370],
+    },
+  },
+};
 
 const board = {
   boardId: "nemesis-board-a",
@@ -375,8 +395,15 @@ test("a readable empty self-destruct track switches off the alarm and ignores th
   assert.equal(cleared.tracks.find(track => track.kind === "self-destruct").status, "inactive");
 });
 
-test("Nemesis Board B reads its own tracks and applies the same piece rules to its rooms", () => {
-  const definition = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-b.json", import.meta.url), "utf8")).board;
+test("Nemesis Board B reads its own tracks and applies the same piece rules to its rooms", (t) => {
+  let raw;
+  try {
+    raw = readFileSync(new URL("../extensions/nemesis/boards/nemesis-board-b.json", import.meta.url), "utf8");
+  } catch {
+    t.skip("Requires optional Nemesis add-on in extensions/nemesis");
+    return;
+  }
+  const definition = JSON.parse(raw).board;
   const b = makeGameLayout(definition, { at: point => point }, 1, 1);
   assert.equal(b.cryo.name, "008");
   assert.equal(b.slots.length, 23);
@@ -400,13 +427,9 @@ test("Nemesis Board B reads its own tracks and applies the same piece rules to i
 });
 
 test("counter automation uses the selected board's cryochamber and validates both thresholds", () => {
-  for (const [side, roomName] of [["a", "011"], ["b", "008"]]) {
-    const definition = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url), "utf8")).board;
-    const room = definition.roomCatalog.find(room => room.name === roomName);
-    const rules = trackAnimationBindings(definition);
-    assert.deepEqual(rules.map(rule => [rule.track, rule.scope, rule.roomId, rule.definition.id]),
-      [["round", "room", room.id, "scanning"], ["self-destruct", "inside", null, "intruder-alert"]]);
-  }
+  const rules = trackAnimationBindings(board);
+  assert.deepEqual(rules.map(rule => [rule.track, rule.scope, rule.roomId, rule.definition.id]),
+    [["round", "room", "special-cryoschlaf", "scanning"], ["self-destruct", "inside", null, "intruder-alert"]]);
   assert.deepEqual([9, 8, 1, 0, null, 16].map(value => trackActivation("round", value)),
     [false, true, true, false, undefined, undefined]);
   assert.deepEqual([4, 3, 1, 0, null, -1].map(value => trackActivation("self-destruct", value)),

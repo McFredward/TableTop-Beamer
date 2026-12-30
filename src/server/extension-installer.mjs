@@ -636,6 +636,32 @@ async function resolveGithubCommitViaGit(cloneUrl, ref, cwd) {
   return null;
 }
 
+async function resolveGithubCommitViaSmartHttp({ repository, ref, fetcher, apiTimeoutMs = 20_000 }) {
+  const url = `https://github.com/${repository}.git/info/refs?service=git-upload-pack`;
+  const res = await fetcher(url, {
+    headers: { "User-Agent": "git/2.45.0 TableTop-Beamer-Addon-Installer" },
+    signal: AbortSignal.timeout(apiTimeoutMs),
+  });
+  if (!res?.ok || typeof res.text !== "function") return null;
+  const body = await res.text();
+  const targetRefs = ref === DEFAULT_TRACKED_BRANCH
+    ? [`refs/heads/${DEFAULT_TRACKED_BRANCH}`]
+    : [`refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`];
+  const byRef = new Map();
+  for (const rawLine of body.split(/\r?\n/)) {
+    const cleaned = rawLine.replace(/^(?:0000)*[0-9a-f]{4}/i, "").split("\0", 1)[0].trim();
+    const match = /^([0-9a-f]{40})\s+(\S+)$/i.exec(cleaned);
+    if (match) {
+      byRef.set(match[2], match[1].toLowerCase());
+    }
+  }
+  for (const candidate of targetRefs) {
+    const sha = byRef.get(candidate);
+    if (sha && COMMIT_SHA_RE.test(sha)) return sha;
+  }
+  return null;
+}
+
 async function resolveGithubCommit({ source, fetcher, cwd, apiTimeoutMs = 20_000, allowGitFallback = true }) {
   const { repository, httpsCloneUrl, sshCloneUrl, preferSsh } = source;
   // Always default strictly to the `main` branch; other branches are ignored unless
@@ -681,7 +707,21 @@ async function resolveGithubCommit({ source, fetcher, cwd, apiTimeoutMs = 20_000
         }
       }
     } catch {
-      // Fall through to git ls-remote fallback if permitted (private repos or API rate limits)
+      // Fall through to Smart HTTP / git ls-remote fallback
+    }
+
+    // 1.5. Fallback to Git Smart HTTP info/refs (no Git CLI needed and immune to 60/hr REST API rate limits!)
+    try {
+      const sha = await resolveGithubCommitViaSmartHttp({ repository, ref, fetcher, apiTimeoutMs });
+      if (sha) {
+        return {
+          commit: sha,
+          cloneUrl: null,
+          repoDescription: "",
+        };
+      }
+    } catch {
+      // Fall through to git ls-remote fallback if permitted
     }
   }
 

@@ -1398,7 +1398,7 @@
       if (animation.boardId !== state.boardId) {
         return;
       }
-      const room = ctx.getBoard(animation.boardId).rooms.find((entry) => entry.id === animation.roomId);
+      const room = ctx.getBoard(animation.boardId)?.rooms?.find((entry) => entry.id === animation.roomId);
       if (!room) {
         return;
       }

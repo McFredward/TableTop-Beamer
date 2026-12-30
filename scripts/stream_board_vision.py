@@ -27,7 +27,6 @@ def _load_optional_addon_hook(module_name, attr_name, fallback):
     root = Path(__file__).resolve().parents[1]
     script_dirs = [
         *sorted((root / "extensions").glob("*/scripts")),
-        *sorted((root / "builtin-addons").glob("*/scripts")),
         root / "scripts",
     ]
     for sdir in script_dirs:
@@ -61,7 +60,6 @@ def _load_camera_model_presets():
     root = Path(__file__).resolve().parents[1]
     models = []
     candidates = [
-        *sorted((root / "builtin-addons").glob("*/camera-models.json")),
         *sorted((root / "extensions").glob("*/camera-models.json")),
         root / "config" / "camera-models.json",
     ]

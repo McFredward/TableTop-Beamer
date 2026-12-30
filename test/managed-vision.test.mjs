@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { registerCameraModelPresets } from "../src/server/camera-vision.mjs";
 import {
   createManagedVision,
   downloadVisionCheckpoint,
@@ -14,6 +15,83 @@ import {
   saveVisionSettings,
 } from "../src/server/managed-vision.mjs";
 import { amdArchitecture, download, formatDownloadProgress, preferredBackends } from "../scripts/install-vision.mjs";
+
+registerCameraModelPresets([{
+  id: "nemesis",
+  name: "Nemesis",
+  effectAliases: { alien: ["larva"] },
+  classes: ["alien", "fire", "larva"],
+  checkpoints: [
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, 24 classes · v4.2 live games)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-24-cumulative-v3.onnx",
+      releaseTag: "nemesis-edgecrafter-v4.2",
+      checkpointSha256: "26985ff91fa612bffeec273d63194bb2433fbb873729f533cc5fb9a605b40962",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, 24 classes · v4.1 live games)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-24-cumulative-v2.onnx",
+      releaseTag: "nemesis-edgecrafter-v4.1",
+      checkpointSha256: "6b00306312bbca17e97293c40d195cdf3e72d15046cde12eb68b22dff8aee434",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, 24 classes)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-24-cumulative.onnx",
+      releaseTag: "nemesis-edgecrafter-v4",
+      checkpointSha256: "1d159b7f9a4c852208a6206104f2ec7db00831db2edc6578891d0039e7457cfc",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, 23 classes)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-23-cumulative.onnx",
+      releaseTag: "nemesis-edgecrafter-v4-dev3",
+      checkpointSha256: "88f34713ddbc596ba5186abc587fdd34d218370c7eef27121618b13f699b05ce",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, 22 classes)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-22-cumulative.onnx",
+      releaseTag: "nemesis-edgecrafter-v4-dev",
+      checkpointSha256: "4c25cb0dc0643babf14fffe85bbaf7140f6b994539b10e75161a4627f79f3217",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, cumulative training)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-18-cumulative.onnx",
+      releaseTag: "nemesis-edgecrafter-v3",
+      checkpointSha256: "c232f81f488d9c3aabd0842275707b6d0bf95bbfe443f9c8ba8e4785873cbfb1",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M, 18 classes)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter-18.onnx",
+      releaseTag: "nemesis-edgecrafter-v2",
+      checkpointSha256: "2924ea2f9401bbbe574ceceb524952fea8971f245e4f7287c085c1b7ed480f3f",
+    },
+    {
+      name: "Nemesis (EdgeCrafter ECDet-M)",
+      variant: "ecdet-m",
+      backend: "onnx",
+      fileName: "nemesis-edgecrafter.onnx",
+      checkpointSha256: "1bd2670beb78ad125a536c6830a6cdccc7029e0792be3541136f8f3c17132c8d",
+    },
+    {
+      name: "Nemesis (RF-DETR)",
+      variant: "large",
+      checkpointSha256: "3e3337105f3b59720ec4f760f8834b39daab836e12821c4958cff157a324e2ed",
+    },
+  ],
+}]);
 
 test("the configured detector starts for its board and recovers from a process exit", () => {
   let time = 0;

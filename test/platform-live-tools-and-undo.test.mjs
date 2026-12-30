@@ -252,7 +252,11 @@ test("Point 3: Active 3D checker test pattern detects low-contrast white/grey mi
   assert.equal(terrain.length, 1, "Terrain scan must auto-align frame sizes and detect the 3D building");
 });
 
-test("Points 4 & 5: Real Server + Headless Chromium verify modular dashboard dock, zero view leaks, Delete & Ctrl+Z/Ctrl+Y (tabletop + movable object)", async () => {
+test("Points 4 & 5: Real Server + Headless Chromium verify modular dashboard dock, zero view leaks, Delete & Ctrl+Z/Ctrl+Y (tabletop + movable object)", async (t) => {
+  if (!fs.existsSync(path.join(process.cwd(), "extensions", "wargame", "index.mjs"))) {
+    t.skip("Requires optional Wargame add-on in extensions/wargame");
+    return;
+  }
   const puppeteer = (await import("puppeteer")).default;
   const port = 4395;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ttb-5pts-e2e-"));

@@ -205,7 +205,7 @@ test("live HTTP server blocks private files (credentials, logs, .env, .git, serv
       "/scripts/setup-pi-output.sh",
       "/scripts/setup-windows-output.ps1",
       "/vendor/polygon-clipping.js",
-      "/resources/xeno-ai/reference/nemesis-pieces-overhead.jpg",
+      "/resources/animations/snow.gif",
     ];
     for (const p of mustAllow) {
       const resp = await fetch(`${base}${p}`);

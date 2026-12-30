@@ -18,7 +18,7 @@ function resolveDefaultVisionModelId(root = process.cwd()) {
   const models = getCameraModelPresets();
   if (models.length > 0) return models[0].id;
   if (root) {
-    for (const folder of ["extensions", "builtin-addons"]) {
+    for (const folder of ["extensions"]) {
       const dir = resolve(root, folder);
       if (!existsSync(dir)) continue;
       try {
@@ -43,7 +43,7 @@ function getModelCheckpoints(modelId = "", root = process.cwd()) {
   let models = getCameraModelPresets();
   let model = (effectiveId ? models.find(m => m.id === effectiveId) : null) || models[0] || null;
   if (!model && effectiveId && root) {
-    for (const folder of ["extensions", "builtin-addons"]) {
+    for (const folder of ["extensions"]) {
       const p = resolve(root, folder, effectiveId, "camera-models.json");
       if (!existsSync(p)) continue;
       try {

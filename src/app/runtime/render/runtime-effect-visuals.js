@@ -2405,7 +2405,7 @@
     c.fillStyle = "#100809";
     c.fillRect(left, top, width, height);
 
-    const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
+    const rooms = boardId ? (ctx.getBoard(boardId)?.rooms ?? []) : [];
     const activePowerOnly = Array.isArray(sequence?.powerLightAnimationIds);
     if (sequence && !activePowerOnly && age * 1000 < powerFadeMs) {
       drawShipLights(c, baseAlpha, rooms, boardId, id =>
@@ -2735,7 +2735,7 @@
     if (sequence?.powerFlicker && sequence.lightFlickerAmount > 0 && boardId) {
       c.save();
       const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
-      drawShipLights(c, base * (.62 + charge * .38), ctx.getBoard(boardId).rooms, boardId, id => {
+      drawShipLights(c, base * (.62 + charge * .38), ctx.getBoard(boardId)?.rooms ?? [], boardId, id => {
         const index = sequence.lightRoomIds.indexOf(id);
         if (index < 0) return 0;
         const light = fx.hyperspaceLightLevel(sequence, age, id, cutoff);

@@ -259,7 +259,7 @@
       return;
     }
     ctx.setActivePolygonRoomId(state.boardId, roomId);
-    const room = ctx.getBoard().rooms.find((entry) => entry.id === roomId);
+    const room = ctx.getBoard()?.rooms?.find((entry) => entry.id === roomId);
     if (!room || room.meta?.projectionObject) {
       return;
     }

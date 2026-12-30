@@ -158,10 +158,15 @@ function makeLiveSyncCtx() {
   return { ctx, counts };
 }
 
-test("observeModel with suppressingPresentationOnly pauses non-finale events while still stopping self-destruct on undo", () => {
-  const board = JSON.parse(
-    readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
-  ).board;
+test("observeModel with suppressingPresentationOnly pauses non-finale events while still stopping self-destruct on undo", (t) => {
+  let raw;
+  try {
+    raw = readFileSync(new URL("../extensions/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8");
+  } catch {
+    t.skip("Requires optional Nemesis add-on in extensions/nemesis");
+    return;
+  }
+  const board = JSON.parse(raw).board;
   const zones = [{
     id: "room-01",
     polygon: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.1 }, { x: 0.4, y: 0.4 }, { x: 0.1, y: 0.4 }],
@@ -305,12 +310,17 @@ test("WS live-session-update + state-dirty for already-applied version do not tr
   assert.deepEqual(counts.pollSchedules, [0]);
 });
 
-test("warmShipBreakup caches room Path2Ds and drawEmberSpray allocates zero Path2D objects per frame", () => {
+test("warmShipBreakup caches room Path2Ds and drawEmberSpray allocates zero Path2D objects per frame", (t) => {
+  let raw;
+  try {
+    raw = readFileSync(new URL("../extensions/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8");
+  } catch {
+    t.skip("Requires optional Nemesis add-on in extensions/nemesis");
+    return;
+  }
   const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
   const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
-  const board = JSON.parse(
-    readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
-  ).board;
+  const board = JSON.parse(raw).board;
 
   let path2DConstructs = 0;
   class TrackingPath2D {
@@ -726,12 +736,17 @@ test("runtime-gif-playback warms 128px anti-aliased compact frames from baked bi
   assert.equal(entry._compactWarming, false);
 });
 
-test("drawShipFire plays multi-room breakup fire GIFs at smooth native frame rate with compactFrame and fade-in", () => {
+test("drawShipFire plays multi-room breakup fire GIFs at smooth native frame rate with compactFrame and fade-in", (t) => {
+  let raw;
+  try {
+    raw = readFileSync(new URL("../extensions/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8");
+  } catch {
+    t.skip("Requires optional Nemesis add-on in extensions/nemesis");
+    return;
+  }
   const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
   const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
-  const board = JSON.parse(
-    readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
-  ).board;
+  const board = JSON.parse(raw).board;
 
   class StubPath2D { moveTo() {} lineTo() {} closePath() {} quadraticCurveTo() {} arc() {} }
   const drawEvents = [];

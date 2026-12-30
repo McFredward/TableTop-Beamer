@@ -306,7 +306,11 @@ test("Point 4: OutputCameraUpload dynamic targetFps & highResMode headers", asyn
   assert.equal(store.getHighResMode(), false);
 });
 
-test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover Blink, Click-Measure Snap, Stream FPS API, Figure Rings, Auto-Track Select & Manual Align Table Rim)", async () => {
+test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover Blink, Click-Measure Snap, Stream FPS API, Figure Rings, Auto-Track Select & Manual Align Table Rim)", async (t) => {
+  if (!fs.existsSync(path.join(process.cwd(), "extensions", "wargame", "index.mjs"))) {
+    t.skip("Requires optional Wargame add-on in extensions/wargame");
+    return;
+  }
   const puppeteer = (await import("puppeteer")).default;
   const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
   const port = 4399;

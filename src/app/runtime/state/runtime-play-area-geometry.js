@@ -389,7 +389,7 @@
 
   function normalizeRoomGeometryMap(roomGeometry, boardId) {
     const defaults = createDefaultRoomGeometryMap(boardId);
-    for (const room of ctx.getBoard(boardId).rooms) {
+    for (const room of ctx.getBoard(boardId)?.rooms ?? []) {
       defaults[room.id] = normalizeRoomGeometry(roomGeometry?.[room.id], room, boardId);
     }
     return defaults;

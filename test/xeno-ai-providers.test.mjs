@@ -5,10 +5,44 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { createXenoCredentialsStore, maskApiKey } from "../src/server/xeno-ai-credentials.mjs";
-import {
-  XENO_SCOUT_HIGHLIGHTS_SCHEMA,
-  XENO_TURN_DECISION_SCHEMA,
-} from "../builtin-addons/nemesis/server/xeno-ai-schemas.mjs";
+
+const XENO_TURN_DECISION_SCHEMA = Object.freeze({
+  type: "object",
+  required: ["action", "cardId", "observedTableSpots"],
+  properties: {
+    action: { type: "string" },
+    cardId: { type: ["string", "null"] },
+    observedTableSpots: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          cx: { type: "number" },
+          cy: { type: "number" },
+          label: { type: "string" },
+        },
+      },
+    },
+  },
+});
+
+const XENO_SCOUT_HIGHLIGHTS_SCHEMA = Object.freeze({
+  type: "object",
+  required: ["rooms", "tableSpots"],
+  properties: {
+    rooms: { type: "array", items: { type: "string" } },
+    tableSpots: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          cx: { type: "number" },
+          cy: { type: "number" },
+        },
+      },
+    },
+  },
+});
 import {
   buildOfficialInstallCommand,
   createXenoAiProviders,

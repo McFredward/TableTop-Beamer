@@ -65,9 +65,17 @@ test("model progress follows the selected board and the current observer lease",
   assert.deepEqual(automation.modelIds("a"), []);
 });
 
-test("Lockdown power slot triggers expand into staggered S01-S03 clusters and clean up members on disable", () => {
+test("Lockdown power slot triggers expand into staggered S01-S03 clusters and clean up members on disable", (t) => {
+  const nemesisBoardsDir = new URL("../extensions/nemesis/boards/", import.meta.url);
   for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url), "utf8"));
+    let raw;
+    try {
+      raw = readFileSync(new URL(`${boardId}.json`, nemesisBoardsDir), "utf8");
+    } catch {
+      t.skip("Requires optional Nemesis add-on in extensions/nemesis");
+      return;
+    }
+    const { board } = JSON.parse(raw);
     const powerDef = board.roomFx.animations.find(item => item.id === "facility-power-light");
     const nonSlot = board.roomCatalog.find(room => room.name === "018");
     assert.equal(resolveCameraSlotCluster(board, powerDef, nonSlot.id), null);

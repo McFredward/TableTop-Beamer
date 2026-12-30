@@ -14,9 +14,13 @@ except ImportError as error:
     raise unittest.SkipTest("Run with the TT-Beamer vision Python environment") from error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "builtin-addons" / "nemesis" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions" / "nemesis" / "scripts"))
 
-from board_context_review import refine_board_context, review_anchors
+try:
+    from board_context_review import refine_board_context, review_anchors
+except ImportError:
+    refine_board_context = None
+    review_anchors = None
 from board_vision import predict_tiled, refine_small_objects, resize_detections
 from marker_appearance import review_fire_markers
 from stream_board_vision import DetailDetector, annotate, board_objects
@@ -259,6 +263,7 @@ class SmallObjectRefinementTest(unittest.TestCase):
         self.assertEqual(again.data["class_name"].tolist(), ["alien"])
 
 
+@unittest.skipIf(refine_board_context is None, "Requires optional Nemesis add-on in extensions/nemesis")
 class BoardContextReviewTest(unittest.TestCase):
     @staticmethod
     def detections(objects):

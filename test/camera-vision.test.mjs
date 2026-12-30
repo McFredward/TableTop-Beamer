@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cameraFrameId, createCameraVision, isLocalCameraRequest } from "../src/server/camera-vision.mjs";
+import { cameraFrameId, createCameraVision, isLocalCameraRequest, registerCameraModelPresets } from "../src/server/camera-vision.mjs";
+
+registerCameraModelPresets([{
+  id: "nemesis",
+  name: "Nemesis",
+  effectAliases: { alien: ["larva"] },
+  classes: ["alien", "larva", "fire"],
+  checkpoints: [],
+}]);
 
 const jpeg = Buffer.from("ffd8ffc0000b0808700f0001011100ffd9", "hex");
 const receivedAt = new Date().toISOString();

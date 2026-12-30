@@ -9,12 +9,22 @@ import { createOutputShipAmbience, makeAmbienceLoop } from "../src/app/runtime/o
 const fire = "/resources/sounds/ambience/nemesis-cabin-fire.ogg";
 const wholeShip = "/resources/sounds/ambience/nemesis-ship-fire.ogg";
 
-test("the saved animation mix counts active instances and switches to the configured fire stage", async () => {
+async function loadOptionalNemesisBoard(key) {
+  try {
+    return JSON.parse(await readFile(new URL(`../extensions/nemesis/boards/${key}.json`, import.meta.url), "utf8")).board;
+  } catch {
+    return null;
+  }
+}
+
+test("the saved animation mix counts active instances and switches to the configured fire stage", async (t) => {
   const boardId = "nemesis-board-a";
   const now = 10000;
-  const getBoard = async key => JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${key}.json`, import.meta.url))).board;
-  const ambient = boardShipAmbience(await getBoard(boardId));
-  assert(boardShipAmbience(await getBoard("nemesis-board-b")));
+  const boardA = await loadOptionalNemesisBoard(boardId);
+  const boardB = await loadOptionalNemesisBoard("nemesis-board-b");
+  if (!boardA || !boardB) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
+  const ambient = boardShipAmbience(boardA);
+  assert(boardShipAmbience(boardB));
   const effect = (options = {}) => ({ boardId, scope: "room", type: "feuer", startedAtEpochMs: now - 100, ...options });
   const scene = (effects, winner) => shipAmbienceScene(ambient, boardId, effects, now, winner);
   const layers = (...effects) => new Map(scene(effects).mix.layers);
@@ -39,12 +49,13 @@ test("the saved animation mix counts active instances and switches to the config
   assert.deepEqual(scene([effect({ id: "unrelated" })], { id: "winner" }), idle);
 });
 
-test("Lockdown uses the original Nemesis machinery with gentle background wind", async () => {
+test("Lockdown uses the original Nemesis machinery with gentle background wind", async (t) => {
   const storm = "/resources/sounds/ambience/lockdown-mars-dust.ogg";
   for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
+    const board = await loadOptionalNemesisBoard(boardId);
+    const original = await loadOptionalNemesisBoard(`nemesis-board-${boardId.at(-1)}`);
+    if (!board || !original) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
     const config = boardShipAmbience(board);
-    const original = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${boardId.at(-1)}.json`, import.meta.url))).board;
     assert.equal(config.layers.length, 3);
     assert.deepEqual(config.layers.slice(0, 2), boardShipAmbience(original).layers);
     const at = 10000;
@@ -56,11 +67,14 @@ test("Lockdown uses the original Nemesis machinery with gentle background wind",
   }
 });
 
-test("the Nemesis finales transition from jump ambience to local fire and then ship-wide fire", async () => {
+test("the Nemesis finales transition from jump ambience to local fire and then ship-wide fire", async (t) => {
   const drive = "/resources/sounds/ambience/nemesis-hyperspace-drive.ogg";
-  assert((await readFile(new URL(`../builtin-addons/nemesis${drive}`, import.meta.url))).length > 0);
+  const driveBytes = await readFile(new URL(`../extensions/nemesis${drive}`, import.meta.url)).catch(() => null);
+  if (!driveBytes) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
+  assert(driveBytes.length > 0);
   for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
-    const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
+    const board = await loadOptionalNemesisBoard(boardId);
+    if (!board) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
     const ambience = boardShipAmbience(board);
     const start = 10_000;
     const instance = (type, startedAtEpochMs, cameraEventPriority) => {
@@ -109,9 +123,10 @@ test("loop preparation bridges a hard original seam on both channels", () => {
   }
 });
 
-test("alien cues are silent at zero, become more frequent, and use the separate master volume", async () => {
+test("alien cues are silent at zero, become more frequent, and use the separate master volume", async (t) => {
   const boardId = "nemesis-board-a";
-  const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
+  const board = await loadOptionalNemesisBoard(boardId);
+  if (!board) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
   board.shipAmbience.volume = .35;
   const config = boardShipAmbience(board);
   const scene = count => shipAmbienceScene(config, boardId, [], 10000, null, count).mix;
@@ -123,9 +138,10 @@ test("alien cues are silent at zero, become more frequent, and use the separate 
   assert.equal(shipAmbienceScene(config, boardId, [], 10000, { id: "finale" }, 4).mix.alien, null);
 });
 
-test("alien calls occasionally replace movement sounds and never follow another call in the regular mix", async () => {
+test("alien calls occasionally replace movement sounds and never follow another call in the regular mix", async (t) => {
   const boardId = "nemesis-board-a";
-  const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
+  const board = await loadOptionalNemesisBoard(boardId);
+  if (!board) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
   const config = boardShipAmbience(board);
   const profile = shipAmbienceScene(config, boardId, [], 10000, null, 2).mix.alien;
   const regular = chooseAlienAmbienceSound(profile, null, () => .5);
@@ -138,9 +154,10 @@ test("alien calls occasionally replace movement sounds and never follow another 
   assert(!hasAlienAmbienceSounds({ ...profile, assets: [], rareChance: 0 }));
 });
 
-test("all Nemesis boards configure distant alien shrieks whose assets exist on disk", async () => {
+test("all Nemesis boards configure distant alien shrieks whose assets exist on disk", async (t) => {
   for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
+    const board = await loadOptionalNemesisBoard(boardId);
+    if (!board) { t.skip("Requires optional Nemesis add-on in extensions/nemesis"); return; }
     const alien = boardShipAmbience(board)?.alienSounds;
     assert.ok(alien, `${boardId} should configure alienSounds`);
     assert.ok(alien.rareAssets.length >= 5, `${boardId} should include multiple distant shriek variations`);
@@ -149,7 +166,7 @@ test("all Nemesis boards configure distant alien shrieks whose assets exist on d
     assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-far-call.ogg"));
     assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-vent-shriek.ogg"));
     for (const assetRef of [...alien.assets, ...alien.rareAssets]) {
-      const bytes = await readFile(new URL(`../builtin-addons/nemesis${assetRef}`, import.meta.url));
+      const bytes = await readFile(new URL(`../extensions/nemesis${assetRef}`, import.meta.url));
       assert.ok(bytes.length > 0, `${boardId} asset ${assetRef} should be non-empty`);
     }
   }

@@ -99,7 +99,7 @@
         if (!imageFile) {
           triggerFeedback.textContent = `Status: board import succeeded (${importedBoardId})`;
         }
-        boardStatus.textContent = `Active board: ${getBoard().label}`;
+        boardStatus.textContent = getBoard()?.label ? `Active board: ${getBoard().label}` : "No board installed";
         if (boardImportFileInput) {
           boardImportFileInput.value = "";
         }

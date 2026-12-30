@@ -285,7 +285,7 @@
   }
 
   function getQuickModeRoomLabel(roomId) {
-    return ctx.getBoard(ctx.state.boardId).rooms.find((entry) => entry.id === roomId)?.name ?? roomId;
+    return ctx.getBoard(ctx.state.boardId)?.rooms?.find((entry) => entry.id === roomId)?.name ?? roomId;
   }
 
   function activateRoomAnimationByQuickTap(roomId) {

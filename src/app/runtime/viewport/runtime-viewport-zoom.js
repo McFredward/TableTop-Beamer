@@ -180,7 +180,7 @@
   function getRoomCenterForZoom(boardId, roomId) {
     const effectiveBoardId = boardId ?? ctx.state.boardId;
     const effectiveRoomId = roomId ?? ctx.getActivePolygonRoomId(effectiveBoardId);
-    const room = ctx.getBoard(effectiveBoardId).rooms.find((entry) => entry.id === effectiveRoomId);
+    const room = ctx.getBoard(effectiveBoardId)?.rooms?.find((entry) => entry.id === effectiveRoomId);
     if (!room) {
       return {
         x: ctx.BOARD_ZOOM_DEFAULT.originX,
@@ -328,7 +328,7 @@
   function fitZoomToActiveSpecialRoom(selection) {
     const state = ctx.state;
     const roomId = ctx.getActivePolygonRoomId(state.boardId);
-    const room = ctx.getBoard(state.boardId).rooms.find((entry) => entry.id === roomId);
+    const room = ctx.getBoard(state.boardId)?.rooms?.find((entry) => entry.id === roomId);
     const points = selection?.polygon ?? (room && ctx.getRoomPoints(room, state.boardId).map(([x, y]) => [x / 1000, y / 1000]));
     if (!points?.length) {
       updateCurrentBoardZoom(ctx.BOARD_ZOOM_DEFAULT, "Zoom reset to default");

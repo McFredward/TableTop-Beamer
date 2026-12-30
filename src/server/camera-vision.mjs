@@ -40,7 +40,7 @@ export function getCameraModelPresets() {
 
 function seedCameraModelPresetsFromAddons() {
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-  for (const folder of ["builtin-addons", "extensions"]) {
+  for (const folder of ["extensions"]) {
     const dir = path.join(rootDir, folder);
     if (!existsSync(dir)) continue;
     try {

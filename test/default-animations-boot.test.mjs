@@ -1,30 +1,67 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
-test("server boots cleanly from a missing/0-default board and loads all Nemesis B default red lights on board switch", async () => {
-  const activeFile = path.join(REPO_ROOT, "config", "runtime-active-animations.json");
-  const activeBoardFile = path.join(REPO_ROOT, "config", "active-board.json");
-  const prevActive = fs.existsSync(activeFile) ? fs.readFileSync(activeFile, "utf8") : null;
-  const prevBoard = fs.existsSync(activeBoardFile) ? fs.readFileSync(activeBoardFile, "utf8") : null;
+test("server boots cleanly from a missing/0-default board and loads all configured default animations on board switch", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ttb-default-anims-"));
+  const boardsDir = path.join(tmpDir, "boards");
+  fs.mkdirSync(boardsDir, { recursive: true });
+  const activeBoardFile = path.join(tmpDir, "active-board.json");
 
-  // Simulate leftover boardId from another branch/profile that has 0 defaultAnimations (or doesn't exist)
-  fs.writeFileSync(activeFile, JSON.stringify({
-    schema: "tt-beamer.runtime-active.v1",
-    boardId: "nonexistent-zero-default-board",
-    runningAnimations: [],
-    persistedAt: new Date().toISOString(),
+  // Simulate leftover boardId from another profile that does not exist
+  fs.writeFileSync(activeBoardFile, JSON.stringify({ boardId: "nonexistent-zero-default-board" }));
+
+  const redRooms = Array.from({ length: 8 }, (_, i) => ({
+    id: `room-r${i + 1}`,
+    name: `R${i + 1}`,
+    polygon: [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2], [0.1, 0.2]],
   }));
+  const blueRooms = Array.from({ length: 8 }, (_, i) => ({
+    id: `room-b${i + 1}`,
+    name: `B${i + 1}`,
+    polygon: [[0.3, 0.1], [0.4, 0.1], [0.4, 0.2], [0.3, 0.2]],
+  }));
+  const demoBoard = {
+    schema: "tt-beamer.board.v2",
+    boardId: "demo-default-lamps",
+    metadata: { name: "Demo Default Lamps", imageSrc: "" },
+    roomCatalog: [...redRooms, ...blueRooms],
+    roomClusters: [{ id: "cluster-1", name: "All Rooms", roomIds: [...redRooms, ...blueRooms].map(r => r.id) }],
+    roomFx: {
+      animations: [
+        { id: "red-lamp", name: "Red Lamp", assetType: "coded", assetRef: "solid-color", colorHex: "#ff0000" },
+        { id: "blue-lamp", name: "Blue Lamp", assetType: "coded", assetRef: "solid-color", colorHex: "#0000ff" },
+      ],
+    },
+    defaultAnimations: [
+      ...redRooms.map(r => ({ scope: "room", roomId: r.id, type: "red-lamp", roomAssetRef: "solid-color", colorHex: "#ff0000" })),
+      ...blueRooms.map(r => ({ scope: "room", roomId: r.id, type: "blue-lamp", roomAssetRef: "solid-color", colorHex: "#0000ff" })),
+      { scope: "cluster", clusterId: "cluster-1", type: "red-lamp", roomAssetRef: "solid-color", colorHex: "#ff0000" },
+    ],
+  };
+  fs.writeFileSync(path.join(boardsDir, "demo-default-lamps.json"), JSON.stringify({ board: demoBoard }, null, 2));
 
   const port = 18943;
   const baseUrl = `http://127.0.0.1:${port}`;
   const srv = spawn(process.execPath, ["server.mjs"], {
     cwd: REPO_ROOT,
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", TT_BEAMER_DISABLE_SSR: "1" },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: "127.0.0.1",
+      TT_BEAMER_DISABLE_SSR: "1",
+      TT_BEAMER_BOARDS_DIR: boardsDir,
+      TT_BEAMER_ACTIVE_BOARD_PATH: activeBoardFile,
+      TT_BEAMER_EXTENSIONS_DIR: path.join(tmpDir, "extensions"),
+      TT_BEAMER_LOCAL_CATALOG_PATH: path.join(tmpDir, "extensions.local.json"),
+      TT_BEAMER_PLATFORM_STATE_PATH: path.join(tmpDir, "platform-state.json"),
+      TT_BEAMER_LIVE_LOG_PATH: path.join(tmpDir, "live.jsonl"),
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -39,18 +76,18 @@ test("server boots cleanly from a missing/0-default board and loads all Nemesis 
     }
 
     const bootState = await (await fetch(`${baseUrl}/api/live/state`)).json();
-    assert.ok(bootState?.session?.snapshot?.selectedBoard, "Boot must always select a valid board even after a stale boardId");
+    assert.equal(bootState?.session?.snapshot?.selectedBoard, "demo-default-lamps", "Boot must fall back to a valid installed board after a stale boardId");
 
-    // Switch to nemesis-board-b via context-update and verify ALL 20 default animations (including 8 red lamps!) start!
+    // Re-switch via context-update and verify ALL configured default animations start cleanly
     const switchResp = await fetch(`${baseUrl}/api/live/command`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         mutationType: "context-update",
         payload: {
-          selectedBoard: "nemesis-board-b",
-          selectedLayout: "nemesis-board-b",
-          contextSwitchTransactionId: `ctx-nemesis-b-${Date.now()}`,
+          selectedBoard: "demo-default-lamps",
+          selectedLayout: "demo-default-lamps",
+          contextSwitchTransactionId: `ctx-demo-${Date.now()}`,
         },
       }),
     });
@@ -58,17 +95,14 @@ test("server boots cleanly from a missing/0-default board and loads all Nemesis 
 
     const afterState = await (await fetch(`${baseUrl}/api/live/state`)).json();
     const running = afterState?.session?.snapshot?.runtime?.runningAnimations || [];
-    const redLamps = running.filter((a) => a.boardId === "nemesis-board-b" && a.colorHex === "#ff0000" && a.roomAssetRef === "solid-color");
-    const blueLamps = running.filter((a) => a.boardId === "nemesis-board-b" && a.colorHex === "#0000ff" && a.roomAssetRef === "solid-color");
-    assert.equal(redLamps.length, 8, `Expected all 8 red lamps (room-65..72) to auto-start on nemesis-board-b, got ${redLamps.length}`);
-    assert.equal(blueLamps.length, 8, `Expected all 8 blue lamps (room-73..81) to auto-start on nemesis-board-b, got ${blueLamps.length}`);
-    assert.ok(running.some((a) => a.scope === "cluster" && a.clusterId === "cluster-1"), "Expected default all-rooms cluster light to auto-start");
+    const redLamps = running.filter((a) => a.boardId === "demo-default-lamps" && a.scope === "room" && a.colorHex === "#ff0000" && a.roomAssetRef === "solid-color");
+    const blueLamps = running.filter((a) => a.boardId === "demo-default-lamps" && a.scope === "room" && a.colorHex === "#0000ff" && a.roomAssetRef === "solid-color");
+    assert.equal(redLamps.length, 8, `Expected all 8 red lamps to auto-start, got ${redLamps.length}`);
+    assert.equal(blueLamps.length, 8, `Expected all 8 blue lamps to auto-start, got ${blueLamps.length}`);
+    assert.ok(running.some((a) => a.scope === "cluster" && a.clusterId === "cluster-1"), "Expected default cluster light to auto-start");
   } finally {
     srv.kill("SIGTERM");
     await new Promise((r) => setTimeout(r, 250));
-    if (prevActive !== null) fs.writeFileSync(activeFile, prevActive);
-    else if (fs.existsSync(activeFile)) fs.unlinkSync(activeFile);
-    if (prevBoard !== null) fs.writeFileSync(activeBoardFile, prevBoard);
-    else if (fs.existsSync(activeBoardFile)) fs.unlinkSync(activeBoardFile);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

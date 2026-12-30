@@ -3288,7 +3288,7 @@ window.TT_BEAMER_RUNTIME_WIRE_ROOM_AUDIO_BINDERS.wireRoomAudioBinders({
   startRoomAnimationFromDraft() {
     const { editTargetId, targetType, targetId } = state.roomDraft;
     if (!editTargetId && targetType === "room" &&
-        getBoard().rooms.find(room => room.id === targetId)?.meta?.projectionObject) {
+        getBoard()?.rooms?.find(room => room.id === targetId)?.meta?.projectionObject) {
       handleQuickModeRoomTap(targetId, "toggle");
     } else {
       startRoomAnimationFromDraft();

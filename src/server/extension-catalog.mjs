@@ -100,26 +100,36 @@ export function parseGithubAddonSource(rawUrl, rawRef = "") {
  * and the exact commit has been reviewed.
  */
 export const EXTENSION_CATALOG = Object.freeze([
-  // Example Board Package Add-on (standard board game, no SDK/code; tracks `main` branch):
-  // {
-  //   id: "example-board",
-  //   kind: "board-package",
-  //   label: "Example Board",
-  //   name: "Example Board",
-  //   description: "Board layout, rooms, animations, and audio.",
-  //   author: "example-owner",
-  //   repository: "example-owner/example-board-package",
-  // },
-  // Example SDK Add-on (custom controls or custom recognition model; tracks `main` branch):
-  // {
-  //   id: "example-addon",
-  //   kind: "sdk",
-  //   label: "Example Addon",
-  //   name: "Example",
-  //   description: "Short description shown under Settings -> Add-ons.",
-  //   author: "example-owner",
-  //   repository: "example-owner/example-addon",
-  // },
+  {
+    id: "frostpunk",
+    kind: "board-package",
+    version: "1.0.0",
+    label: "Frostpunk",
+    name: "Frostpunk",
+    description: "Frostpunk: The Board Game board layout, hex zones, generator heat and blizzard animations, and audio effects.",
+    author: "McFredward",
+    repository: "McFredward/tt-beamer-addon-frostpunk",
+  },
+  {
+    id: "nemesis",
+    kind: "sdk",
+    version: "1.0.0",
+    label: "Nemesis & Lockdown",
+    name: "Nemesis & Lockdown",
+    description: "Nemesis (Boards A/B) and Nemesis: Lockdown (Boards A/B) with camera piece recognition, ship ambience, and AI Intruder Player.",
+    author: "McFredward",
+    repository: "McFredward/tt-beamer-addon-nemesis",
+  },
+  {
+    id: "wargame",
+    kind: "sdk",
+    version: "1.0.0",
+    label: "Wargame / RPG",
+    name: "Wargame / RPG",
+    description: "Modular tabletop mode for wargames and RPG battlemaps with table calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, rulers, and Battlemap Library.",
+    author: "McFredward",
+    repository: "McFredward/tt-beamer-addon-wargame",
+  },
 ]);
 
 export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {

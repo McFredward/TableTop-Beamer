@@ -49,6 +49,8 @@ async function spawnRealServer(port, tempDir) {
       TT_BEAMER_XENO_STATE_PATH: path.join(tempDir, "xeno-state.json"),
       TT_BEAMER_ACTIVE_BOARD_PATH: path.join(tempDir, "active-board.json"),
       TT_BEAMER_BOARDS_DIR: path.join(tempDir, "boards"),
+      TT_BEAMER_EXTENSIONS_DIR: path.join(tempDir, "extensions"),
+      TT_BEAMER_LOCAL_CATALOG_PATH: path.join(tempDir, "extensions.local.json"),
     },
   });
   proc.stderr.on("data", chunk => stderr.push(chunk));
@@ -205,20 +207,24 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       "/src/app/lib/domain/spontaneous-tools.js",
       "/src/app/lib/domain/platform-hud.js",
       "/src/app/lib/domain/vision-platform.js",
-      "/extensions/wargame/runtime-platform-overlay.js",
-      "/extensions/wargame/runtime-platform-hud.js",
-      "/extensions/wargame/platform-controls.js",
+      "/src/app/runtime/ui/stage-fullscreen.js",
+      "/src/app/runtime/ui/new-board-wizard.js",
+      "/src/app/runtime/ui/ai-provider-access.js",
+      "/src/app/runtime/ui/ai-studio-settings.js",
     ];
     for (const asset of assets) {
       const r = await fetch(`${baseUrl}${asset}`);
       assert.equal(r.status, 200, `Asset ${asset} must return HTTP 200`);
     }
 
-    // 2. Verify /api/platform/catalog & /api/platform/state work live on real server
+    // 2. Verify /api/platform/catalog & /api/platform/extensions work live on a clean 0-addon Core server
     const cat = await (await fetch(`${baseUrl}/api/platform/catalog`)).json();
     assert.equal(cat.ok, true);
-    assert.ok(cat.extensions.some(e => e.id === "roster-importer"));
-    assert.ok(cat.extensions.some(e => e.id === "solo-ai-director"));
+    const exts = await (await fetch(`${baseUrl}/api/platform/extensions`)).json();
+    assert.equal(exts.ok, true);
+    const catalogIds = (exts.available || []).map(e => e.id).sort();
+    assert.deepEqual(catalogIds, ["frostpunk", "nemesis", "wargame"], "Official add-on catalog must list all 3 McFredward add-ons");
+    assert.ok((exts.available || []).every(e => e.installed === false), "Fresh isolated server starts with 0 add-ons installed");
 
     // 3. Connect Player A, Player B, and a real final-output WebSocket (with browser same-origin header)
     clientA = await connectWs(port, "/api/live/ws?role=control", baseUrl);
@@ -331,30 +337,35 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       await page.setViewport({ width: 1280, height: 800 });
       await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
       await page.waitForFunction(
-        () => Boolean(window.TT_BEAMER_PLATFORM_OVERLAY && window.TT_BEAMER_PLATFORM_HUD && window.TT_BEAMER_PLATFORM_CONTROLS),
+        () => Boolean(window.TT_BEAMER_NEW_BOARD_WIZARD && window.TT_BEAMER_STAGE_FULLSCREEN && window.TT_BEAMER_AI_SETTINGS_VIEW),
         { timeout: 10000 },
       );
 
-      // Verify safety net: wait for initial platform snapshot to load; because steps 5-6 placed a ruler + stamp on this
-      // classic board, the Tools button stays visible so the user can ALWAYS clear them (never gets stuck!).
-      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === false, { timeout: 5000 });
-      const withActiveStamp = await page.evaluate(() => ({
-        toolsHidden: document.getElementById("dashboard-platform-tools-button")?.hidden === true,
+      // Fresh 0-board Core server: #loading-overlay must dismiss cleanly and #board-empty-state must be visible
+      await page.waitForFunction(() => {
+        const empty = document.getElementById("board-empty-state");
+        const loading = document.getElementById("loading-overlay");
+        const loadingHidden = !loading || loading.hidden || loading.classList.contains("is-hidden") || getComputedStyle(loading).display === "none";
+        return Boolean(empty && !empty.hidden && loadingHidden);
+      }, { timeout: 8000 });
+
+      const coreState = await page.evaluate(() => ({
+        emptyVisible: document.getElementById("board-empty-state")?.hidden === false,
+        hasBrowseAddonsCta: Boolean(document.getElementById("empty-state-open-addons")),
+        hasNewBoardCta: Boolean(document.getElementById("empty-state-new-board")),
         hasWizardTrigger: Boolean(document.getElementById("new-board-wizard-open")),
         hasWizardDialog: Boolean(document.getElementById("new-board-wizard-dialog")),
       }));
-      assert.equal(withActiveStamp.toolsHidden, false, "Tools button must stay accessible while active templates/rulers exist so nothing gets stuck");
-      assert.equal(withActiveStamp.hasWizardTrigger, true, "Settings -> Board must expose + New board wizard button");
-      assert.equal(withActiveStamp.hasWizardDialog, true, "New Board Wizard dialog must exist");
+      assert.equal(coreState.emptyVisible, true, "0-board empty state must be visible when no boards or add-ons are installed");
+      assert.equal(coreState.hasBrowseAddonsCta, true, "Empty state must offer Browse Add-ons CTA");
+      assert.equal(coreState.hasNewBoardCta, true, "Empty state must offer + New board CTA");
+      assert.equal(coreState.hasWizardTrigger, true, "Settings -> Board must expose + New board wizard button");
+      assert.equal(coreState.hasWizardDialog, true, "New Board Wizard dialog must exist");
 
-      // Open the New Board Wizard popup and verify:
-      //   1. No duplicate inline "Add a board" / "From image" import panel exists in Settings -> Board.
-      //   2. Step 1 renders all 4 cards (incl. Import Package (.zip)) with proper rounded-rect radius (NOT 999px pill!)
-      //      and EVERY text element strictly inside its card + dialog bounds (no corner overflow!).
-      //   3. Package import path uses a clean 2-step flow, Wargame path uses a 3-step flow.
+      // Open the Core New Board Wizard popup and verify Board Game (2-step without Wargame add-on) & Import Package (.zip)
       const wizardCheck = await page.evaluate(() => {
         const duplicateImportBlock = document.querySelector(".bundle-import");
-        window.TT_BEAMER_PLATFORM_CONTROLS.openNewBoardWizard();
+        window.TT_BEAMER_NEW_BOARD_WIZARD.open();
         const dialog = document.getElementById("new-board-wizard-dialog");
         const dialogRect = dialog.getBoundingClientRect();
         const cards = [...dialog.querySelectorAll(".platform-category-card")];
@@ -382,11 +393,12 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const pkgHasFile = Boolean(document.getElementById("wizard-package-file"));
         const pkgSubmitText = document.getElementById("new-board-wizard-create")?.textContent || "";
 
-        // Return to Step 1 and verify Board Game 3-step flow + layout geometry
+        // Return to Step 1 and verify Board Game 2-step Core flow + layout geometry
         dialog.querySelector(".new-board-wizard-footer-right button")?.click();
         dialog.querySelectorAll(".platform-category-card")[0]?.click();
         document.getElementById("new-board-wizard-next")?.click();
         const step2HasName = Boolean(document.getElementById("wizard-board-name"));
+        const step2HasCreate = Boolean(document.getElementById("new-board-wizard-create"));
         const step2FieldLabels = [...dialog.querySelectorAll(".platform-field")].map(field => {
           const fr = field.getBoundingClientRect();
           const lbl = field.querySelector(".platform-field-label");
@@ -397,33 +409,13 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const pickerWidthRatio = pickerCta && pickerCta.parentElement
           ? pickerCta.getBoundingClientRect().width / Math.max(1, pickerCta.parentElement.getBoundingClientRect().width)
           : 0;
-
-        // Attach a lightweight synthetic image file so Step 2 -> Step 3 validation passes
-        const imgInput = document.getElementById("wizard-board-image");
-        if (imgInput) {
-          const dt = new DataTransfer();
-          dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], "test-board.png", { type: "image/png" }));
-          imgInput.files = dt.files;
-          imgInput.dispatchEvent(new Event("change", { bubbles: true }));
-        }
-
-        document.getElementById("new-board-wizard-next")?.click();
-        const step3Rows = [...dialog.querySelectorAll(".platform-check-row")].map(row => {
-          const inp = row.querySelector('input[type="checkbox"]');
-          const copy = row.querySelector(".platform-check-copy");
-          const ir = inp.getBoundingClientRect();
-          const cr = copy.getBoundingClientRect();
-          return {
-            inputRight: ir.right,
-            copyLeft: cr.left,
-            gapPx: cr.left - ir.right,
-            centerDeltaPx: Math.abs((cr.top + cr.height / 2) - (ir.top + ir.height / 2)),
-          };
-        });
-        const step3Checkboxes = step3Rows.length;
-        const step3HasCreate = Boolean(document.getElementById("new-board-wizard-create"));
         const dialogBg = getComputedStyle(dialog).backgroundColor;
-        window.TT_BEAMER_PLATFORM_CONTROLS.closeNewBoardWizard();
+        window.TT_BEAMER_NEW_BOARD_WIZARD.close();
+
+        // Verify Core AI Settings empty state with 0 AI add-ons installed
+        window.TT_BEAMER_AI_SETTINGS_VIEW.open();
+        const aiEmptyVisible = document.getElementById("ai-settings-empty-state")?.hidden === false;
+        window.TT_BEAMER_AI_SETTINGS_VIEW.close();
 
         return {
           noDuplicateImport: !duplicateImportBlock,
@@ -432,12 +424,11 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           pkgHasFile,
           pkgSubmitText,
           step2HasName,
+          step2HasCreate,
           step2FieldLabels,
           pickerWidthRatio,
-          step3Rows,
-          step3Checkboxes,
-          step3HasCreate,
           dialogBg,
+          aiEmptyVisible,
           closedAfter: !dialog.open,
         };
       });
@@ -452,100 +443,18 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(wizardCheck.pkgHasFile, true, "Package import flow must show .zip file input");
       assert.equal(wizardCheck.pkgSubmitText, "Import package");
       assert.equal(wizardCheck.step2HasName, true, "Wizard step 2 must show board name input");
+      assert.equal(wizardCheck.step2HasCreate, true, "Core wizard step 2 must expose Create board directly when no optional feature provider add-on is installed");
       assert.ok(wizardCheck.step2FieldLabels.length >= 2, "Wizard step 2 must render labeled fields");
       for (const fl of wizardCheck.step2FieldLabels) {
         assert.ok(fl.leftDeltaPx <= 4, `Field label "${fl.text}" must be left-aligned (<=4px from field left), got ${fl.leftDeltaPx}px`);
       }
       assert.ok(wizardCheck.pickerWidthRatio >= 0.95, `Styled file picker should span full field width, got ratio ${wizardCheck.pickerWidthRatio}`);
-      assert.equal(wizardCheck.step3Checkboxes, 5, "Wizard step 3 must show all 5 modular feature checkboxes");
-      for (const row of wizardCheck.step3Rows) {
-        assert.ok(row.gapPx >= 6 && row.gapPx <= 24, `Toggle label must sit directly beside toggle switch (6-24px gap), got ${row.gapPx}px`);
-        assert.ok(row.centerDeltaPx <= 8, `Toggle switch and label text must align on the same horizontal row (<=8px vertical center delta), got ${row.centerDeltaPx}px`);
-      }
-      const copyLefts = wizardCheck.step3Rows.map(r => r.copyLeft);
-      assert.ok(Math.max(...copyLefts) - Math.min(...copyLefts) < 2, `All toggle descriptions must share the exact same left column (zero stagger), got ${copyLefts.join(", ")}`);
       assert.ok(!wizardCheck.dialogBg.startsWith("rgba(") || wizardCheck.dialogBg.endsWith(", 1)"), `Wizard dialog must have solid opaque background, got ${wizardCheck.dialogBg}`);
-      assert.equal(wizardCheck.step3HasCreate, true, "Wizard step 3 must show Create board button");
+      assert.equal(wizardCheck.aiEmptyVisible, true, "Core AI Settings must show clean empty state when 0 AI add-ons are installed");
       assert.equal(wizardCheck.closedAfter, true, "Wizard dialog must close cleanly");
 
-      // Clear transient stamp + ruler -> verify classic board hides Tools once transient items are cleared
-      // (independent of whichever board happens to be active in config/active-board.json!).
-      await fetch(`${baseUrl}/api/platform/tools/stamp`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
-      await fetch(`${baseUrl}/api/platform/tools/ruler`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
-      await page.waitForFunction(() => {
-        const s = window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.();
-        return s && (s.stamps?.length ?? 0) === 0 && (s.rulers?.length ?? 0) === 0;
-      }, { timeout: 5000 });
-      await page.evaluate(() => {
-        window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
-          boardId: "classic-ui-test",
-          config: {
-            gameCategory: "boardgame",
-            features: { physicalScale: false, measuringTools: false, layers: false, terrainOcclusion3d: false, tableHud: false },
-          },
-          boardState: {},
-          rulers: [],
-          stamps: [{ id: "stuck-1", kind: "circle", center: [0.5, 0.5], radius: 3, unit: "in" }],
-          highlights: [],
-        });
-      });
-      await page.waitForFunction(() => {
-        const dock = document.getElementById("dashboard-modular-tools-dock");
-        const btn = document.getElementById("dashboard-platform-tools-button");
-        return (dock && !dock.hidden) || (btn && !btn.hidden);
-      }, { timeout: 5000 });
-      await page.evaluate(() => {
-        window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
-          boardId: "classic-ui-test",
-          config: {
-            gameCategory: "boardgame",
-            features: { physicalScale: false, measuringTools: false, layers: false, terrainOcclusion3d: false, tableHud: false },
-          },
-          boardState: {},
-          rulers: [],
-          stamps: [],
-          highlights: [],
-        });
-      });
-      await page.waitForFunction(() => {
-        const dock = document.getElementById("dashboard-modular-tools-dock");
-        const btn = document.getElementById("dashboard-platform-tools-button");
-        return (!dock || dock.hidden) && (!btn || btn.hidden);
-      }, { timeout: 5000 });
-
-      // Enable measuringTools on a wargame snapshot -> Tools dock (or drawer on hybrid board) renders cleanly without Role dropdown!
-      await page.evaluate(() => {
-        window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
-          boardId: "wg-ui-test",
-          config: {
-            gameCategory: "wargame",
-            features: { physicalScale: true, measuringTools: true, layers: true, terrainOcclusion3d: false, tableHud: false },
-            physicalSize: { width: 44, height: 30, unit: "in" },
-            layerPresets: [{ id: "setup", name: "Setup", visibleLayerIds: ["setup"] }, { id: "battle", name: "Active Play", visibleLayerIds: [] }],
-          },
-          boardState: {},
-          rulers: [],
-          stamps: [],
-          highlights: [],
-        });
-      });
-      await page.waitForFunction(() => {
-        const dock = document.getElementById("dashboard-modular-tools-dock");
-        const btn = document.getElementById("dashboard-platform-tools-button");
-        return (dock && !dock.hidden) || (btn && !btn.hidden);
-      }, { timeout: 5000 });
-      const dockOpen = await page.$eval("#dashboard-modular-tools-dock", el => !el.hidden);
-      if (!dockOpen) await page.click("#dashboard-platform-tools-button");
-      const toolsUi = await page.$eval(dockOpen ? "#dashboard-modular-tools-dock" : "#dashboard-platform-tools", el => ({
-        visible: !el.hidden,
-        text: el.textContent || "",
-      }));
-      assert.equal(toolsUi.visible, true, "Dashboard Tools panel/dock must open when enabled on a wargame board");
-      assert.ok(toolsUi.text.includes("Measure") && toolsUi.text.includes("Radius") && toolsUi.text.includes("Battlemap"), "Tools panel must show prominent Measure, Radius & Battlemap controls");
-      assert.ok(!/Player A|Role/i.test(toolsUi.text), "Tools panel must NOT show confusing Player Role dropdown");
-
-      // Pixel-level 3D occlusion masking test in real Chromium HTML5 Canvas 2D!
-      const pixelCheck = await page.evaluate(async () => {
+      // Core 3D occlusion geometry module runs cleanly inside real Chromium
+      const occlusionCheck = await page.evaluate(async () => {
         const occMod = await import("/src/app/lib/domain/occlusion-geometry.js");
         const size = { width: 44, height: 30, unit: "in" };
         const ruinPoly = [[0.40, 0.35], [0.62, 0.35], [0.62, 0.42], [0.47, 0.42], [0.47, 0.60], [0.40, 0.60]];
@@ -554,90 +463,17 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           rigPose: { projector: { x: 22, y: -8, z: 65, unit: "in" }, camera: { x: 22, y: 15, z: 65, unit: "in" } },
           physicalSize: size,
         });
-
-        const canvas = document.createElement("canvas");
-        canvas.width = 640;
-        canvas.height = 480;
-        const c = canvas.getContext("2d");
-        // Paint bright red floor fire everywhere on the board
-        c.fillStyle = "rgba(255, 40, 0, 1)";
-        c.fillRect(0, 0, 640, 480);
-
-        window.TT_BEAMER_PLATFORM_OVERLAY.setSnapshot({
-          boardId: "pixel-test",
-          config: {
-            physicalSize: size,
-            surface: { matContrast: "dark", gridOverlay: { enabled: false } },
-            layers: [],
-            layerPresets: [],
-            occlusionOptions: { maskFloorBy3dTerrain: true, smartLabelClamping: true },
-            hud: {
-              enabled: true,
-              panels: [{
-                id: "hud-1",
-                title: "LIVE MATCH HUD",
-                side: "left",
-                offsetX: 0.02,
-                offsetY: 0.05,
-                width: 0.25,
-                height: 0.85,
-                accentColor: "#38bdf8",
-                widgets: [
-                  { id: "r", kind: "counter", label: "Round", stateKey: "round", color: "#f59e0b" },
-                  { id: "p", kind: "stepper", label: "Phase", stateKey: "phaseIndex", steps: ["Move", "Shoot", "Fight"], color: "#38bdf8" },
-                ],
-              }],
-            },
-          },
-          boardState: { round: 2, phaseIndex: 1 },
-          rulers: [],
-          stamps: [
-            // Surface-plane roof effect intentionally painted ON TOP of the ruin roof (at [0.52, 0.38])
-            { id: "roof-marker", kind: "circle", center: [0.52, 0.38], radius: 1.5, unit: "in", color: "#00e5ff", fillOpacity: 0.85, renderPlane: "surface" },
-          ],
-          highlights: [],
-          occlusion: {
-            projectorOcclusionPolygons: masks.projectorOcclusionPolygons,
-            cameraBlindSpotPolygons: masks.cameraBlindSpotPolygons,
-            losBlockers: masks.losBlockers,
-            scannedMask: null,
-          },
-        });
-
-        window.TT_BEAMER_PLATFORM_OVERLAY.drawBoardPlatformOverlays(c, { id: "pixel-test", rooms: [] }, {
-          width: 640, height: 480, now: 1000, output: true,
-        });
-
-        const sample = (nx, ny) => Array.from(c.getImageData(Math.round(nx * 640), Math.round(ny * 480), 1, 1).data);
-        // Front floor (in front of ruin): must stay bright red fire
-        const frontFloor = sample(0.50, 0.25);
-        // Shadow behind top ruin wall (where floor fire would have bled onto wall/roof): must be punched out (A === 0)!
-        const shadowedBehind = sample(0.55, 0.45);
-        // Roof surface-plane marker (drawn after mask): must be bright cyan!
-        const roofSurface = sample(0.52, 0.38);
-
-        // Also render declarative HUD on a separate canvas and verify painted pixels!
-        const hudCanvas = document.createElement("canvas");
-        hudCanvas.width = 640;
-        hudCanvas.height = 480;
-        const hctx = hudCanvas.getContext("2d");
-        window.TT_BEAMER_PLATFORM_HUD.setSnapshot(window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot());
-        const hudDrawn = window.TT_BEAMER_PLATFORM_HUD.drawProjectorHud({
-          now: Date.now(), output: true, targetContext: hctx, targetWidth: 640, targetHeight: 480, board: { id: "pixel-test" },
-        });
-        const hudData = hctx.getImageData(0, 0, 640, 480).data;
-        let nonZeroAlpha = 0;
-        for (let i = 3; i < hudData.length; i += 4) if (hudData[i] > 0) nonZeroAlpha++;
-
-        return { frontFloor, shadowedBehind, roofSurface, hudDrawn, hudPaintedPixels: nonZeroAlpha };
+        return {
+          projCount: masks.projectorOcclusionPolygons.length,
+          camCount: masks.cameraBlindSpotPolygons.length,
+          losCount: masks.losBlockers.length,
+        };
       });
 
       assert.equal(pageErrors.length, 0, `Unexpected browser page errors: ${pageErrors.join("; ")}`);
-      assert.ok(pixelCheck.frontFloor[0] > 200 && pixelCheck.frontFloor[3] === 255, `Front floor should be lit red fire, got ${pixelCheck.frontFloor}`);
-      assert.equal(pixelCheck.shadowedBehind[3], 0, `Shadowed area behind 3D ruin MUST be punched out (alpha=0) to prevent bleed-through, got ${pixelCheck.shadowedBehind}`);
-      assert.ok(pixelCheck.roofSurface[2] > 150 && pixelCheck.roofSurface[3] > 150, `Surface-plane roof effect must remain visible on top of ruin, got ${pixelCheck.roofSurface}`);
-      assert.equal(pixelCheck.hudDrawn, true);
-      assert.ok(pixelCheck.hudPaintedPixels > 10000, `HUD should paint substantial visible pixels, got ${pixelCheck.hudPaintedPixels}`);
+      assert.ok(occlusionCheck.projCount >= 1, "3D occlusion must compute projector shadow polygon");
+      assert.ok(occlusionCheck.camCount >= 1, "3D occlusion must compute camera blind-spot polygon");
+      assert.ok(occlusionCheck.losCount >= 1, "3D occlusion must compute line-of-sight blocker");
     } finally {
       await browser.close();
     }

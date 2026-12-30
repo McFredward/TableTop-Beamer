@@ -1033,9 +1033,15 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   assert.equal(JSON.parse(put2.bodyText()).highResMode, false);
 });
 
-test("custom GitHub URL add-ons persist locally only, support refresh/forget, and official catalog starts empty", async () => {
-  // Official curated catalog has zero registered add-ons right now
-  assert.equal(EXTENSION_CATALOG.length, 0);
+test("custom GitHub URL add-ons persist locally only, support refresh/forget, and official catalog lists the 3 McFredward add-ons", async () => {
+  // Official curated catalog lists the 3 extracted McFredward add-ons (tracking `main` dynamically)
+  const officialIds = EXTENSION_CATALOG.map(e => e.id).sort();
+  assert.deepEqual(officialIds, ["frostpunk", "nemesis", "wargame"]);
+  for (const entry of EXTENSION_CATALOG) {
+    assert.equal(entry.author, "McFredward");
+    assert.equal(entry.version, "1.0.0");
+    assert.ok(/^McFredward\/tt-beamer-addon-/.test(entry.repository), `Unexpected repo: ${entry.repository}`);
+  }
 
   // URL parser coverage
   assert.deepEqual(parseGithubAddonSource("https://github.com/acme/dice-roller").repository, "acme/dice-roller");
@@ -1539,6 +1545,62 @@ test("mandatory author-chosen add-on version is enforced for both SDK and Board 
       () => installer.addCustomFromGithub({ url: "https://github.com/acme/no-ver-sdk" }),
       (err) => err?.statusCode === 422 && /version/i.test(err.message),
     );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("GitHub Smart HTTP info/refs fallback resolves main branch commit even when api.github.com returns 403 rate-limited", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-smart-http-"));
+  const commit = "e".repeat(40);
+  try {
+    const tarFile = await buildTarball(tmp, {
+      "index.mjs": `export default { id: "smart-demo", name: "Smart Demo", version: "1.0.0", description: "Rate-limit resilient", handleAction: async () => ({ ok: true }) };\n`,
+    }, { topDir: "smart-demo-main" });
+    const tarBuf = await readFile(tarFile);
+    let smartHttpHits = 0;
+    const fakeFetcher = async (url) => {
+      if (url.startsWith("https://api.github.com/")) {
+        return { ok: false, status: 403, headers: new Headers({ "x-ratelimit-remaining": "0" }), text: async () => "rate limited", json: async () => ({ message: "API rate limit exceeded" }) };
+      }
+      if (url === "https://github.com/acme/smart-demo.git/info/refs?service=git-upload-pack") {
+        smartHttpHits += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => `001e# service=git-upload-pack\n00000050${commit} HEAD\0symref=HEAD:refs/heads/main\n003d${commit} refs/heads/main\n0000\n`,
+        };
+      }
+      if (url === `https://raw.githubusercontent.com/acme/smart-demo/${commit}/index.mjs`) {
+        return { ok: true, status: 200, headers: new Headers(), text: async () => `export default { id: "smart-demo", name: "Smart Demo", version: "1.0.0", description: "Rate-limit resilient" };` };
+      }
+      if (url === `https://codeload.github.com/acme/smart-demo/tar.gz/${commit}`) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-length": String(tarBuf.length) }),
+          body: new ReadableStream({ start(c) { c.enqueue(tarBuf); c.close(); } }),
+        };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null } });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir: path.join(tmp, "extensions"),
+      extensionHost: host,
+      catalog: [{ id: "smart-demo", kind: "sdk", version: "1.0.0", name: "Smart Demo", author: "acme", repository: "acme/smart-demo" }],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: fakeFetcher,
+    });
+
+    const res = await installer.install("smart-demo");
+    assert.equal(res.installed, true);
+    assert.equal(res.commit, commit);
+    assert.equal(res.version, "1.0.0");
+    assert.ok(smartHttpHits >= 1, "Must fall back to Git Smart HTTP info/refs when api.github.com returns 403");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -2713,71 +2775,69 @@ test("SDK v1.2.0 native board animations (coded, gif, mp4, audio under /extensio
   }
 });
 
-test("Phase 1 builtin-addons & multi-board SDK: Frostpunk validates as standalone Board Package, resolves assets/codec without hardcoding, and multi-board SDK add-ons load cleanly", async () => {
-  // 1. Official builtin-addons/frostpunk passes the exact same external add-on validator
-  const frostpunkDir = path.join(process.cwd(), "builtin-addons", "frostpunk");
-  const fpValidation = await validateAddonDirectory(frostpunkDir);
-  assert.equal(fpValidation.ok, true, `builtin-addons/frostpunk validation failed: ${fpValidation.errors.join("; ")}`);
-  assert.equal(fpValidation.kind, "board-package");
-  assert.equal(fpValidation.id, "frostpunk");
-
-  // 2. Builtin addons registry discovers Frostpunk, exposes board & assets safely
-  const registry = createBuiltinAddonsRegistry({ rootDir: process.cwd() });
-  await registry.discover();
-  assert.equal(registry.hasBoard("frostpunk"), true);
-  const fpBoard = registry.getBoard("frostpunk");
-  assert.equal(fpBoard.boardId, "frostpunk");
-  assert.equal(fpBoard.videoCodec, "h264");
-  assert.equal(fpBoard.roomCatalog.length, 32);
-  assert.ok(registry.resolveAssetFile("/config/boards/assets/frostpunk-mpfzrpgp.png"));
-  assert.ok(registry.resolveAssetFile("/resources/animations/freeze.mp4"));
-  assert.ok(registry.resolveAssetFile("/resources/animations/generator_boost.mp4"));
-  assert.ok(registry.listResourcePaths().includes("/resources/animations/freeze.mp4"));
-  const metas = registry.listBoardPackageMetas();
-  const fpMeta = metas.find(m => m.id === "frostpunk");
-  assert.equal(fpMeta?.builtin, true);
-  assert.equal(fpMeta?.kind, "board-package");
-  assert.equal(fpMeta?.boardId, "frostpunk");
-
-  // Synchronous fallback reader & codec resolver require ZERO hardcoded "frostpunk" check
-  assert.equal(defaultCodecForBoard("frostpunk"), "vp9", "Generic fallback must not hardcode board names");
-  assert.equal(defaultCodecForBoard("frostpunk", fpBoard), "h264", "Codec comes from board definition itself");
-  const syncBoard = readBuiltinBoardPackageSync(process.cwd(), "frostpunk");
-  assert.equal(syncBoard?.videoCodec, "h264");
-
-  // Isolated temp root containing only builtin-addons/frostpunk verifies resolveEffectiveCodec reads package.json
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-builtin-phase1-"));
+test("Core multi-board SDK & Board Package add-ons: standalone package codec/asset resolution, editable multi-board SDK, cameraModels, and sub-extension uninstall cleanup", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-core-addons-"));
   try {
-    const tmpBuiltin = path.join(tmp, "builtin-addons", "frostpunk");
-    await mkdir(tmpBuiltin, { recursive: true });
+    // 1. Standalone Board Package add-on with custom videoCodec & assets
+    const pkgDir = path.join(tmp, "builtin-addons", "winter-board");
+    await mkdir(path.join(pkgDir, "config", "boards", "assets"), { recursive: true });
+    await mkdir(path.join(pkgDir, "resources", "animations"), { recursive: true });
+    await writeFile(path.join(pkgDir, "config", "boards", "assets", "winter.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    await writeFile(path.join(pkgDir, "resources", "animations", "snow.mp4"), Buffer.from("ftyp"));
     await writeFile(
-      path.join(tmpBuiltin, "package.json"),
-      await readFile(path.join(frostpunkDir, "package.json"), "utf8"),
+      path.join(pkgDir, "package.json"),
+      JSON.stringify({
+        schema: "tt-beamer.board-package.v4",
+        version: "1.0.0",
+        boardId: "winter-board",
+        boardImagePath: "config/boards/assets/winter.png",
+        resourcePaths: ["resources/animations/snow.mp4"],
+        board: {
+          schema: "tt-beamer.board.v2",
+          boardId: "winter-board",
+          videoCodec: "h264",
+          metadata: { name: "Winter Board", imageSrc: "/config/boards/assets/winter.png" },
+          roomCatalog: [{ id: "r1", name: "Center", polygon: [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]] }],
+        },
+      }),
       "utf8",
     );
-    await mkdir(path.join(tmp, "config"), { recursive: true });
-    await writeFile(path.join(tmp, "config", "active-board.json"), JSON.stringify({ boardId: "frostpunk" }), "utf8");
-    const effective = await resolveEffectiveCodec({ rootDir: tmp });
-    assert.equal(effective, "h264");
+    const pkgValidation = await validateAddonDirectory(pkgDir);
+    assert.equal(pkgValidation.ok, true, `Board Package validation failed: ${pkgValidation.errors.join("; ")}`);
+    assert.equal(pkgValidation.kind, "board-package");
 
-    // 3. Multi-board SDK add-on (`boards: [...]`) + builtinAddonsDir discovery
+    const registry = createBuiltinAddonsRegistry({ rootDir: tmp });
+    await registry.discover();
+    assert.equal(registry.hasBoard("winter-board"), true);
+    const loadedPkgBoard = registry.getBoard("winter-board");
+    assert.equal(loadedPkgBoard.videoCodec, "h264");
+    assert.ok(registry.resolveAssetFile("/config/boards/assets/winter.png"));
+    assert.ok(registry.resolveAssetFile("/resources/animations/snow.mp4"));
+
+    // Generic codec resolver must NEVER hardcode board names
+    assert.equal(defaultCodecForBoard("frostpunk"), "vp9");
+    assert.equal(defaultCodecForBoard("winter-board", loadedPkgBoard), "h264");
+    assert.equal(readBuiltinBoardPackageSync(tmp, "winter-board")?.videoCodec, "h264");
+
+    await mkdir(path.join(tmp, "config"), { recursive: true });
+    await writeFile(path.join(tmp, "config", "active-board.json"), JSON.stringify({ boardId: "winter-board" }), "utf8");
+    assert.equal(await resolveEffectiveCodec({ rootDir: tmp }), "h264");
+
+    // 2. Multi-board SDK add-on contract + duplicate board rejection
     const multiSpec = defineAddon({
       id: "multi-saga",
       name: "Multi Saga",
       version: "1.0.0",
       boards: [
-        { id: "saga-a", name: "Saga — Side A", calibrationMode: "board", hasCustomStage: false },
-        { id: "saga-b", name: "Saga — Side B", calibrationMode: "board", hasCustomStage: false },
+        { id: "saga-a", name: "Saga — Side A", calibrationMode: "board", hasCustomStage: false, editable: true },
+        { id: "saga-b", name: "Saga — Side B", calibrationMode: "table", hasCustomStage: false, editable: true, showPlatformFeatures: true, hideWargameDock: false },
       ],
       dashboardModule: "/extensions/multi-saga/dash.js",
       handleAction: async () => ({ ok: true }),
     });
     assert.equal(multiSpec.boards.length, 2);
-    assert.equal(multiSpec.board.id, "saga-a");
-    const virtuals = buildVirtualAddonBoards(multiSpec);
-    assert.deepEqual(virtuals.map(v => v.boardId), ["saga-a", "saga-b"]);
+    assert.deepEqual(buildVirtualAddonBoards(multiSpec).map(v => v.boardId), ["saga-a", "saga-b"]);
 
-    // Reject duplicate board IDs inside `boards: [...]`
     const dupCheck = validateAddonManifest({
       id: "multi-saga",
       name: "Multi Saga",
@@ -2788,11 +2848,11 @@ test("Phase 1 builtin-addons & multi-board SDK: Frostpunk validates as standalon
     assert.equal(dupCheck.ok, false);
     assert.ok(dupCheck.errors.some(e => e.includes("Duplicate board id")));
 
-    // Load a built-in SDK multi-board add-on from builtinAddonsDir
-    const sdkAddonDir = path.join(tmp, "builtin-addons", "multi-saga");
-    await mkdir(sdkAddonDir, { recursive: true });
+    // 3. External SDK add-on installed in extensions/<id>: editable boards, cameraModels, sub-extension cleanup on unregister
+    const extAddonDir = path.join(tmp, "extensions", "multi-saga");
+    await mkdir(extAddonDir, { recursive: true });
     await writeFile(
-      path.join(sdkAddonDir, "index.mjs"),
+      path.join(extAddonDir, "index.mjs"),
       [
         `import { defineAddon } from ${JSON.stringify(new URL("../src/server/addon-sdk.mjs", import.meta.url).href)};`,
         `export default defineAddon({`,
@@ -2800,10 +2860,14 @@ test("Phase 1 builtin-addons & multi-board SDK: Frostpunk validates as standalon
         `  name: "Multi Saga",`,
         `  version: "1.0.0",`,
         `  boards: [`,
-        `    { id: "saga-a", name: "Saga A", calibrationMode: "board", hasCustomStage: false },`,
-        `    { id: "saga-b", name: "Saga B", calibrationMode: "board", hasCustomStage: false },`,
+        `    { id: "saga-a", name: "Saga A", editable: true, calibrationMode: "board", hasCustomStage: false },`,
+        `    { id: "saga-b", name: "Saga B", editable: true, calibrationMode: "table", hasCustomStage: false, showPlatformFeatures: true, hideWargameDock: false },`,
         `  ],`,
+        `  cameraModels: [{ id: "saga-vision", name: "Saga Vision", classes: ["token"], checkpoints: [] }],`,
         `  dashboardModule: "/extensions/multi-saga/dash.js",`,
+        `  init(hostApi) {`,
+        `    hostApi.registerSubExtension?.({ id: "saga-helper", name: "Saga Helper", version: "1.0.0", handleAction: async () => ({ ok: true }) });`,
+        `  },`,
         `  handleAction: async () => ({ ok: true }),`,
         `});`,
       ].join("\n"),
@@ -2813,118 +2877,19 @@ test("Phase 1 builtin-addons & multi-board SDK: Frostpunk validates as standalon
     const host = createPlatformExtensionHost({
       platformService: { getSnapshot: () => null },
       extensionsDir: path.join(tmp, "extensions"),
-      builtinAddonsDir: path.join(tmp, "builtin-addons"),
+      builtinAddonsDir: path.join(tmp, "nonexistent-builtin"),
     });
     const loadedIds = await host.discoverDirectory();
+    await host.ensureDiscovered();
     assert.deepEqual(loadedIds, ["multi-saga"]);
-    assert.deepEqual(host.getExtensionBoards().map(b => b.boardId), ["saga-a", "saga-b"]);
-    assert.equal(host.getExtensionBoard("saga-b")?.metadata?.name, "Saga B");
-    assert.equal(await host.unregister("multi-saga"), false, "Built-in add-ons cannot be unregistered");
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-});
+    assert.deepEqual(host.getEditableExtensionBoards().map(b => b.boardId), ["saga-a", "saga-b"]);
+    assert.equal(host.getExtensionBoard("saga-b")?.platform?.gameCategory, "wargame");
+    assert.ok(host.getCameraModelPresets().some(m => m.id === "saga-vision"));
+    assert.equal(host.has("saga-helper"), true, "Sub-extension must register on init");
 
-test("Phase 2 builtin-addons/nemesis: validates as standalone multi-board SDK add-on, registers 4 editable boards, cameraModels, assets, and generic API/lifecycle hooks", async () => {
-  const nemesisDir = path.join(process.cwd(), "builtin-addons", "nemesis");
-  const validation = await validateAddonDirectory(nemesisDir);
-  assert.equal(validation.ok, true, `builtin-addons/nemesis validation failed: ${validation.errors.join("; ")}`);
-  assert.equal(validation.kind, "sdk");
-  assert.equal(validation.id, "nemesis");
-
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-builtin-phase2-"));
-  try {
-    const host = createPlatformExtensionHost({
-      platformService: { getSnapshot: () => null },
-      extensionsDir: path.join(tmp, "extensions"),
-      builtinAddonsDir: path.join(process.cwd(), "builtin-addons"),
-    });
-    const loaded = await host.discoverDirectory();
-    assert.ok(loaded.includes("nemesis"), "builtin-addons/nemesis must be auto-discovered");
-    await host.ensureDiscovered();
-
-    const editableIds = host.getEditableExtensionBoards().map(b => b.boardId).sort();
-    for (const expectedId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-      assert.ok(editableIds.includes(expectedId), `Missing editable Nemesis board: ${expectedId}`);
-      assert.equal(host.hasBuiltinBoard(expectedId), true);
-      const b = host.getExtensionBoard(expectedId);
-      assert.ok(b.roomCatalog.length >= 60, `${expectedId} should retain full roomCatalog`);
-      assert.equal(b.platform?.addon?.board?.hideClassicBoardPanels, false);
-      assert.equal(b.platform?.addon?.board?.hideXenoAiPanel, false);
-      assert.equal(b.platform?.addon?.board?.hideCameraEffectsSwitch, false);
-      assert.equal(b.platform?.addon?.board?.disableBuiltinRoomClick, false);
-      assert.deepEqual(b.platform?.addon?.board?.disabledSettingsTabs, []);
-    }
-
-    // Camera models catalog comes from builtin-addons/nemesis/camera-models.json
-    const models = host.getCameraModelPresets();
-    const nemesisModel = models.find(m => m.id === "nemesis");
-    assert.ok(nemesisModel, "Nemesis camera model must be declared by builtin-addons/nemesis");
-    assert.ok(Array.isArray(nemesisModel.checkpoints) && nemesisModel.checkpoints.length >= 5);
-    assert.deepEqual(nemesisModel.effectAliases, { alien: ["larva"] });
-
-    // Board images resolve through add-on asset map
-    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-board-b-mosj50c8.jpg"));
-    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-lockdown-a-hd.png"));
-    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-lockdown-a-print.jpg"));
-    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-lockdown-b-hd.png"));
-
-    // Static client modules serve cleanly under /extensions/nemesis/
-    for (const url of ["/extensions/nemesis/addon-client.js", "/extensions/nemesis/output.js", "/extensions/nemesis/output-audio.js"]) {
-      const res = createFakeRes();
-      await host.handleRequest(createFakeReq({ url }), res);
-      assert.equal(res.statusCode, 200, `${url} should return 200`);
-    }
-    assert.equal(await host.unregister("nemesis"), false, "Built-in Nemesis add-on cannot be unregistered");
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test("Phase 3 builtin-addons/wargame: validates as standalone SDK add-on, exposes editable Wargame/RPG board with modular dock flags, and resolves surface asset", async () => {
-  const wargameDir = path.join(process.cwd(), "builtin-addons", "wargame");
-  const validation = await validateAddonDirectory(wargameDir);
-  assert.equal(validation.ok, true, `builtin-addons/wargame validation failed: ${validation.errors.join("; ")}`);
-  assert.equal(validation.kind, "sdk");
-  assert.equal(validation.id, "wargame");
-
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-builtin-phase3-"));
-  try {
-    const host = createPlatformExtensionHost({
-      platformService: { getSnapshot: () => ({ boardId: "wargame" }) },
-      extensionsDir: path.join(tmp, "extensions"),
-      builtinAddonsDir: path.join(process.cwd(), "builtin-addons"),
-      hostHelpers: { rootDir: tmp },
-    });
-    const loaded = await host.discoverDirectory();
-    assert.ok(loaded.includes("wargame"), "builtin-addons/wargame must be auto-discovered");
-    assert.ok(loaded.includes("nemesis"), "builtin-addons/nemesis must also be auto-discovered");
-    await host.ensureDiscovered();
-
-    assert.equal(host.hasBuiltinBoard("wargame"), true);
-    const wgBoard = host.getExtensionBoard("wargame");
-    assert.ok(wgBoard);
-    assert.equal(wgBoard.boardId, "wargame");
-    assert.equal(wgBoard.metadata.name, "Wargame / RPG");
-    assert.equal(wgBoard.metadata.builtin, true);
-    assert.equal(wgBoard.metadata.exportable, false);
-    assert.equal(wgBoard.platform?.gameCategory, "wargame");
-    assert.equal(wgBoard.platform?.addon?.board?.editable, true);
-    assert.equal(wgBoard.platform?.addon?.board?.calibrationMode, "table");
-    assert.equal(wgBoard.platform?.addon?.board?.hideWargameDock, false);
-    assert.equal(wgBoard.platform?.addon?.board?.showPlatformFeatures, true);
-    assert.equal(wgBoard.platform?.addon?.board?.hideClassicBoardPanels, true);
-    assert.equal(wgBoard.platform?.addon?.board?.camera?.mode, "live");
-    assert.deepEqual(wgBoard.platform?.addon?.board?.disabledSettingsTabs, ["rooms", "areas", "objects"]);
-
-    // Surface SVG resolves via add-on asset map
-    assert.ok(host.resolveAddonAsset("/config/boards/assets/wargame-surface.svg"));
-
-    // Dashboard module serves cleanly
-    const res = createFakeRes();
-    await host.handleRequest(createFakeReq({ url: "/extensions/wargame/addon-client.js" }), res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(await host.unregister("wargame"), false, "Built-in Wargame add-on cannot be unregistered");
+    assert.equal(await host.unregister("multi-saga"), true, "External add-on must unregister cleanly");
+    assert.equal(host.has("multi-saga"), false);
+    assert.equal(host.has("saga-helper"), false, "Child sub-extensions must also be cleaned up on parent unregister");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

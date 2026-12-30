@@ -33,7 +33,7 @@
   function getRoomGeometry(boardId, roomId) {
     const state = ctx.state;
     const boardGeometry = state.roomGeometryByBoard[boardId] ?? {};
-    const room = ctx.getBoard(boardId).rooms.find((entry) => entry.id === roomId);
+    const room = ctx.getBoard(boardId)?.rooms?.find((entry) => entry.id === roomId);
     return ctx.normalizeRoomGeometry(boardGeometry[roomId], room, boardId);
   }
 
@@ -42,7 +42,7 @@
     if (!state.roomGeometryByBoard[boardId]) {
       state.roomGeometryByBoard[boardId] = ctx.createDefaultRoomGeometryMap(boardId);
     }
-    const room = ctx.getBoard(boardId).rooms.find((entry) => entry.id === roomId);
+    const room = ctx.getBoard(boardId)?.rooms?.find((entry) => entry.id === roomId);
     state.roomGeometryByBoard[boardId][roomId] = ctx.normalizeRoomGeometry(geometry, room, boardId);
   }
 
