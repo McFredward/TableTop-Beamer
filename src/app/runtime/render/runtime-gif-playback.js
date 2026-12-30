@@ -801,7 +801,12 @@
       }
       for (const def of ctx.state?.insideFxByBoard?.[boardId]?.animations ?? []) {
         const path = def?.sequence?.fireGif;
-        if (typeof path === "string" && path.startsWith("/resources/animations/") && path.endsWith(".gif")) {
+        if (
+          typeof path === "string"
+          && !path.includes("..")
+          && path.toLowerCase().endsWith(".gif")
+          && (path.startsWith("/resources/animations/") || /^\/extensions\/[a-z0-9][a-z0-9-]{0,63}\//i.test(path))
+        ) {
           warmGifAssetPath(path, { reason });
         }
       }

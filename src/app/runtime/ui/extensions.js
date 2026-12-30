@@ -749,6 +749,7 @@ function initDashboardExtensionsHost() {
       delete document.body.dataset.addonHideXeno;
       delete document.body.dataset.addonHideCameraFx;
       delete document.body.dataset.addonHideRoomLabels;
+      delete document.body.dataset.addonDisableRoomClick;
     }
     syncDashboardHostVisibility();
     try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
@@ -812,6 +813,10 @@ function initDashboardExtensionsHost() {
       document.body.dataset.addonHideXeno = boardDesc.hideXenoAiPanel === false ? "0" : "1";
       document.body.dataset.addonHideCameraFx = boardDesc.hideCameraEffectsSwitch === false ? "0" : "1";
       document.body.dataset.addonHideRoomLabels = boardDesc.hideRoomLabels === true ? "1" : "0";
+      const disableRoomClick = typeof boardDesc.disableBuiltinRoomClick === "boolean"
+        ? boardDesc.disableBuiltinRoomClick
+        : boardDesc.hideClassicBoardPanels !== false;
+      document.body.dataset.addonDisableRoomClick = disableRoomClick ? "1" : "0";
     }
 
     const sdk = createAddonClientContext({

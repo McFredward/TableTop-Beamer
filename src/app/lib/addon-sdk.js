@@ -1,4 +1,4 @@
-// TableTop Beamer Client Add-on SDK (v1.1.0)
+// TableTop Beamer Client Add-on SDK (v1.2.0)
 // Provides Obsidian design-system UI primitives, scoped stylesheet management,
 // board-canvas overlay & projector HUD hooks, synchronized boardState & actions,
 // board tap hit-testing, audio/TTS, SSE subscriptions, camera, and AI helpers
@@ -10,7 +10,7 @@ import {
   warpRgbaWithLut,
 } from "../runtime/vision/live-table-camera.js";
 
-export const ADDON_SDK_VERSION = "1.1.0";
+export const ADDON_SDK_VERSION = "1.2.0";
 
 /**
  * Shared canvas overlay & /ssr HUD registry consumed by `runtime-draw-loop.js`.
@@ -1480,28 +1480,58 @@ export function createAddonClientContext({
     return { room: matches[0] || null, rooms: matches };
   }
 
+  let imageReloadSeq = 0;
+
   async function refreshBoardSurface({ reloadImage = false } = {}) {
+    // Run catalog/board refresh FIRST so any same-board switchBoard() call
+    // settles before we assign the cache-busted image URL (prevents Firefox
+    // from reverting `#board-image.src` back to the unparameterized URL and
+    // displaying its in-memory cached image).
+    if (typeof onRefreshBoard === "function") {
+      await onRefreshBoard();
+    }
     if (reloadImage && typeof document !== "undefined") {
       const img = document.getElementById("board-image");
       if (img) {
         const rawSrc = img.getAttribute("src") || "";
         if (rawSrc.startsWith(baseUrl) || rawSrc.startsWith("/")) {
-          const base = rawSrc.replace(/([?&])_ttb_r=\d+(&?)/g, (_, p1, p2) => (p2 ? p1 : "")).replace(/[?&]$/, "");
+          const base = rawSrc
+            .replace(/([?&])_ttb_r=[^&]+(&?)/g, (_, p1, p2) => (p2 ? p1 : ""))
+            .replace(/[?&]$/, "");
           const sep = base.includes("?") ? "&" : "?";
-          img.src = `${base}${sep}_ttb_r=${Date.now()}`;
+          imageReloadSeq += 1;
+          const freshUrl = `${base}${sep}_ttb_r=${Date.now()}-${imageReloadSeq}`;
+          await new Promise((resolve) => {
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              img.removeEventListener("load", done);
+              img.removeEventListener("error", done);
+              resolve();
+            };
+            img.addEventListener("load", done, { once: true });
+            img.addEventListener("error", done, { once: true });
+            img.src = freshUrl;
+            setTimeout(done, 4000);
+          });
         }
       }
     }
-    if (typeof onRefreshBoard === "function") {
-      await onRefreshBoard();
-    }
   }
 
-  function onSurfaceTap(handler, { slopPx = 8, dashboardOnly = true } = {}) {
+  function onSurfaceTap(handler, { slopPx = 8, dashboardOnly = true, suppressRoomClick = false } = {}) {
     if (typeof handler !== "function" || typeof document === "undefined") return () => {};
     if (dashboardOnly && document.body?.dataset?.outputRole === "final-output") return () => {};
     const stageEl = document.getElementById("stage");
     if (!stageEl) return () => {};
+
+    const prevDisableRoomClick = suppressRoomClick && document.body
+      ? document.body.dataset.addonDisableRoomClick
+      : undefined;
+    if (suppressRoomClick && document.body) {
+      document.body.dataset.addonDisableRoomClick = "1";
+    }
 
     let down = null;
     const onPointerDown = (event) => {
@@ -1546,6 +1576,10 @@ export function createAddonClientContext({
       stageEl.removeEventListener("pointerdown", onPointerDown);
       stageEl.removeEventListener("pointerup", onPointerUp);
       stageEl.removeEventListener("pointercancel", onPointerCancel);
+      if (suppressRoomClick && document.body) {
+        if (prevDisableRoomClick === undefined) delete document.body.dataset.addonDisableRoomClick;
+        else document.body.dataset.addonDisableRoomClick = prevDisableRoomClick;
+      }
     };
     onCleanup(stop);
     return stop;

@@ -36,6 +36,9 @@
     if (/^\/resources\/sounds\/.+\.(mp3|wav|ogg|m4a)$/i.test(trimmed)) {
       return trimmed;
     }
+    if (/^\/extensions\/[a-z0-9][a-z0-9-]{0,63}\/[^\s\\\0]+\.(mp3|wav|ogg|m4a)$/i.test(trimmed) && !trimmed.includes("..")) {
+      return trimmed;
+    }
     return sentinelNone;
   }
 

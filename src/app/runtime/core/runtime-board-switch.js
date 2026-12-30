@@ -302,7 +302,10 @@
     try {
       window.localStorage?.setItem("tt-beamer.last-board-id.v1", board.id);
     } catch { /* private mode / quota — ignore */ }
-    if (isActualSwitch || ctx.boardImage.getAttribute("src") !== board.src) {
+    const stripReloadQuery = (url) => String(url || "")
+      .replace(/([?&])_ttb_r=[^&]+(&?)/g, (_, p1, p2) => (p2 ? p1 : ""))
+      .replace(/[?&]$/, "");
+    if (isActualSwitch || stripReloadQuery(ctx.boardImage.getAttribute("src")) !== stripReloadQuery(board.src)) {
       ctx.boardImage.src = board.src;
     }
     // Phase 50 (2026-05-21): apply the new board image's natural

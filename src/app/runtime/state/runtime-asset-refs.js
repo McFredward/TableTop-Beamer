@@ -82,6 +82,15 @@
     return ctx.getOutsideResourceAssets().filter((entry) => entry.toLowerCase().endsWith(extension));
   }
 
+  function isServableMediaRef(rawRef, expectedExtension) {
+    if (typeof rawRef !== "string") return false;
+    const trimmed = rawRef.trim();
+    if (!trimmed || trimmed.includes("..") || /[\s\0\\]/.test(trimmed)) return false;
+    if (!trimmed.toLowerCase().endsWith(expectedExtension)) return false;
+    return trimmed.startsWith("/resources/")
+      || /^\/extensions\/[a-z0-9][a-z0-9-]{0,63}\//i.test(trimmed);
+  }
+
   function normalizeRoomAssetRefForType(assetType, assetRef, fallbackAssetRef = "") {
     const normalizedType = ctx.normalizeRoomAssetType(assetType);
     const rawRef = String(assetRef || "").trim();
@@ -90,15 +99,12 @@
     }
 
     const expectedExtension = normalizedType === "mp4" ? ".mp4" : ".gif";
-    const isValidResourceRef = rawRef.startsWith("/resources/") && rawRef.toLowerCase().endsWith(expectedExtension);
-    if (isValidResourceRef) {
+    if (isServableMediaRef(rawRef, expectedExtension)) {
       return rawRef;
     }
 
     const normalizedFallback = String(fallbackAssetRef || "").trim();
-    const fallbackValid =
-      normalizedFallback.startsWith("/resources/") && normalizedFallback.toLowerCase().endsWith(expectedExtension);
-    if (fallbackValid) {
+    if (isServableMediaRef(normalizedFallback, expectedExtension)) {
       return normalizedFallback;
     }
 
@@ -139,15 +145,12 @@
     }
 
     const expectedExtension = normalizedType === "mp4" ? ".mp4" : ".gif";
-    const isValidResourceRef = rawRef.startsWith("/resources/") && rawRef.toLowerCase().endsWith(expectedExtension);
-    if (isValidResourceRef) {
+    if (isServableMediaRef(rawRef, expectedExtension)) {
       return rawRef;
     }
 
     const normalizedFallback = String(fallbackAssetRef || "").trim();
-    const fallbackValid =
-      normalizedFallback.startsWith("/resources/") && normalizedFallback.toLowerCase().endsWith(expectedExtension);
-    if (fallbackValid) {
+    if (isServableMediaRef(normalizedFallback, expectedExtension)) {
       return normalizedFallback;
     }
 
@@ -185,15 +188,12 @@
     }
 
     const expectedExtension = normalizedType === "mp4" ? ".mp4" : ".gif";
-    const isValidResourceRef = rawRef.startsWith("/resources/") && rawRef.toLowerCase().endsWith(expectedExtension);
-    if (isValidResourceRef) {
+    if (isServableMediaRef(rawRef, expectedExtension)) {
       return rawRef;
     }
 
     const normalizedFallback = String(fallbackAssetRef || "").trim();
-    const fallbackValid =
-      normalizedFallback.startsWith("/resources/") && normalizedFallback.toLowerCase().endsWith(expectedExtension);
-    if (fallbackValid) {
+    if (isServableMediaRef(normalizedFallback, expectedExtension)) {
       return normalizedFallback;
     }
 

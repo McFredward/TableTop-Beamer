@@ -1,11 +1,11 @@
-// TableTop Beamer Server Add-on SDK (v1.1.0)
+// TableTop Beamer Server Add-on SDK (v1.2.0)
 // Official contract and helpers for community add-ons that integrate natively
 // as selectable Boards inside TableTop Beamer's unified Dashboard & Projection shell.
 
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-export const ADDON_SDK_VERSION = "1.1.0";
+export const ADDON_SDK_VERSION = "1.2.0";
 
 const EXTENSION_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const ADDON_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/;
@@ -251,6 +251,128 @@ function normalizeAddonBoardImageSrc(addonId, rawSrc) {
   return normalizeAddonRoutePath(addonId, trimmed) || "";
 }
 
+const SOUND_REF_FIELDS = Object.freeze([
+  "soundAssetRef",
+  "shutdownSoundAssetRef",
+  "backgroundSoundAssetRef",
+  "clusterSoundAssetRef",
+  "clusterShutdownSoundAssetRef",
+]);
+const ALLOWED_AUDIO_EXTS = Object.freeze([".mp3", ".wav", ".ogg", ".m4a"]);
+
+function isAllowedBoardAssetPath(addonId, rawPath, allowedExts) {
+  if (typeof rawPath !== "string") return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /[\s\0\\]/.test(trimmed) || trimmed.includes("..")) return false;
+  const lower = trimmed.toLowerCase();
+  if (!allowedExts.some(ext => lower.endsWith(ext))) return false;
+  if (trimmed.startsWith("/resources/")) return true;
+  return Boolean(normalizeAddonRoutePath(addonId, trimmed));
+}
+
+function normalizeAddonBoardPlayAreas(rawAreas) {
+  if (!Array.isArray(rawAreas) || rawAreas.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.min(rawAreas.length, 32); i += 1) {
+    const a = rawAreas[i];
+    if (!a || typeof a !== "object") continue;
+    const aid = String(a.id || `play-area-${i + 1}`).trim().slice(0, 80);
+    if (!aid || seen.has(aid)) continue;
+    const normPoly = (pts) => (Array.isArray(pts)
+      ? pts.map(p => (Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))
+        ? [Number(p[0]), Number(p[1])]
+        : null)).filter(Boolean)
+      : []);
+    const polygon = normPoly(a.polygon);
+    if (polygon.length < 3) continue;
+    seen.add(aid);
+    const holes = Array.isArray(a.holes)
+      ? a.holes.map(normPoly).filter(ring => ring.length >= 3)
+      : [];
+    out.push({
+      id: aid,
+      name: String(a.name || aid).trim().slice(0, 80),
+      ...(typeof a.kind === "string" && a.kind.trim() ? { kind: a.kind.trim().slice(0, 32) } : {}),
+      polygon,
+      ...(holes.length ? { holes } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeAddonFxAnimation(addonId, rawAnim, index) {
+  if (!rawAnim || typeof rawAnim !== "object") return null;
+  const id = String(rawAnim.id || `anim-${index + 1}`).trim().slice(0, 80);
+  if (!id) return null;
+  const rawType = String(rawAnim.assetType || "coded").trim().toLowerCase();
+  const assetType = rawType === "gif" || rawType === "mp4" ? rawType : "coded";
+  const out = { ...rawAnim, id, name: String(rawAnim.name || id).trim().slice(0, 80), assetType };
+  if (assetType === "gif" || assetType === "mp4") {
+    const expectedExt = assetType === "mp4" ? [".mp4"] : [".gif"];
+    if (!isAllowedBoardAssetPath(addonId, rawAnim.assetRef, expectedExt)) return null;
+    out.assetRef = String(rawAnim.assetRef).trim();
+  } else if (typeof rawAnim.assetRef === "string") {
+    out.assetRef = rawAnim.assetRef.trim().slice(0, 80);
+  }
+  for (const field of SOUND_REF_FIELDS) {
+    if (rawAnim[field] === undefined || rawAnim[field] === null || rawAnim[field] === "" || rawAnim[field] === "none") continue;
+    if (isAllowedBoardAssetPath(addonId, rawAnim[field], ALLOWED_AUDIO_EXTS)) {
+      out[field] = String(rawAnim[field]).trim();
+    } else {
+      out[field] = "none";
+    }
+  }
+  return out;
+}
+
+function normalizeAddonFxProfile(addonId, rawProfile, { includeEnabled = false } = {}) {
+  if (!rawProfile || typeof rawProfile !== "object") {
+    return includeEnabled ? { enabled: false, animations: [] } : { animations: [] };
+  }
+  const list = Array.isArray(rawProfile) ? rawProfile : (Array.isArray(rawProfile.animations) ? rawProfile.animations : []);
+  const animations = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.min(list.length, 64); i += 1) {
+    const norm = normalizeAddonFxAnimation(addonId, list[i], i);
+    if (!norm || seen.has(norm.id)) continue;
+    seen.add(norm.id);
+    animations.push(norm);
+  }
+  const out = Array.isArray(rawProfile) ? { animations } : { ...rawProfile, animations };
+  if (includeEnabled) out.enabled = rawProfile.enabled === true;
+  if (typeof out.selectedAnimationId === "string") {
+    out.selectedAnimationId = out.selectedAnimationId.trim().slice(0, 80);
+  }
+  return out;
+}
+
+function normalizeAddonDefaultAnimations(addonId, boardId, rawDefaults) {
+  if (!Array.isArray(rawDefaults) || rawDefaults.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < Math.min(rawDefaults.length, 128); i += 1) {
+    const entry = rawDefaults[i];
+    if (!entry || typeof entry !== "object") continue;
+    const scope = String(entry.scope || "room").trim().toLowerCase();
+    if (!["room", "cluster", "global"].includes(scope)) continue;
+    const type = String(entry.type || "").trim().slice(0, 80);
+    if (!type) continue;
+    const copy = { ...entry, scope, type, boardId };
+    if (typeof copy.soundAssetRef === "string" && copy.soundAssetRef && copy.soundAssetRef !== "none") {
+      copy.soundAssetRef = isAllowedBoardAssetPath(addonId, copy.soundAssetRef, ALLOWED_AUDIO_EXTS)
+        ? copy.soundAssetRef.trim()
+        : "none";
+    }
+    if (copy.roomAssetType === "gif" || copy.roomAssetType === "mp4") {
+      const ext = copy.roomAssetType === "mp4" ? [".mp4"] : [".gif"];
+      if (!isAllowedBoardAssetPath(addonId, copy.roomAssetRef, ext)) continue;
+      copy.roomAssetRef = String(copy.roomAssetRef).trim();
+    }
+    out.push(copy);
+  }
+  return out;
+}
+
 /**
  * Normalize a virtual Board definition declared by an add-on.
  * Installed add-ons that declare a board appear directly in the Boards dropdown
@@ -285,6 +407,14 @@ export function defineAddonBoard(addonId, rawBoard) {
   const rooms = normalizeAddonBoardRooms(rawBoard.rooms ?? rawBoard.roomCatalog);
   const roomIdSet = new Set(rooms.map(r => r.id));
   const clusters = normalizeAddonBoardClusters(rawBoard.clusters ?? rawBoard.roomClusters, roomIdSet);
+  const playAreas = normalizeAddonBoardPlayAreas(rawBoard.playAreas);
+  const selectedPlayAreaId = typeof rawBoard.selectedPlayAreaId === "string" && playAreas.some(a => a.id === rawBoard.selectedPlayAreaId.trim())
+    ? rawBoard.selectedPlayAreaId.trim()
+    : (playAreas[0]?.id || "");
+  const roomFx = rawBoard.roomFx ? normalizeAddonFxProfile(addonId, rawBoard.roomFx) : null;
+  const insideFx = rawBoard.insideFx ? normalizeAddonFxProfile(addonId, rawBoard.insideFx) : null;
+  const outsideFx = rawBoard.outsideFx ? normalizeAddonFxProfile(addonId, rawBoard.outsideFx, { includeEnabled: true }) : null;
+  const defaultAnimations = normalizeAddonDefaultAnimations(addonId, id, rawBoard.defaultAnimations);
 
   const disabledSettingsTabs = Array.isArray(rawBoard.disabledSettingsTabs)
     ? [...new Set(rawBoard.disabledSettingsTabs.map(t => String(t || "").trim().toLowerCase()).filter(t => ALLOWED_SETTINGS_TABS.has(t) && t !== "board" && t !== "addons"))]
@@ -310,6 +440,11 @@ export function defineAddonBoard(addonId, rawBoard) {
     : "";
   const calibrationMode = ALLOWED_CALIBRATION_MODES.has(rawCalMode) ? rawCalMode : "table";
 
+  const hideClassicBoardPanels = rawBoard.hideClassicBoardPanels !== false;
+  const disableBuiltinRoomClick = typeof rawBoard.disableBuiltinRoomClick === "boolean"
+    ? rawBoard.disableBuiltinRoomClick
+    : hideClassicBoardPanels;
+
   return {
     id,
     name,
@@ -320,11 +455,17 @@ export function defineAddonBoard(addonId, rawBoard) {
     ...(imageSrc ? { imageSrc } : {}),
     ...(rooms.length ? { rooms } : {}),
     ...(clusters.length ? { clusters } : {}),
+    ...(playAreas.length ? { playAreas, selectedPlayAreaId } : {}),
+    ...(roomFx ? { roomFx } : {}),
+    ...(insideFx ? { insideFx } : {}),
+    ...(outsideFx ? { outsideFx } : {}),
+    ...(defaultAnimations.length ? { defaultAnimations } : {}),
     camera,
     calibrationMode,
     disabledSettingsTabs,
     hasCustomStage: rawBoard.hasCustomStage !== false,
-    hideClassicBoardPanels: rawBoard.hideClassicBoardPanels !== false,
+    hideClassicBoardPanels,
+    disableBuiltinRoomClick,
     hideWargameDock: rawBoard.hideWargameDock !== false,
     hideXenoAiPanel: rawBoard.hideXenoAiPanel !== false,
     hideCameraEffectsSwitch: rawBoard.hideCameraEffectsSwitch !== false,
@@ -429,6 +570,36 @@ export function validateAddonManifest(raw) {
       }
       if (raw.board.rooms !== undefined && !Array.isArray(raw.board.rooms)) {
         errors.push("`board.rooms` must be an array of room/cell definitions.");
+      }
+      for (const fxField of ["roomFx", "insideFx", "outsideFx"]) {
+        const fx = raw.board[fxField];
+        if (fx === undefined || fx === null) continue;
+        const list = Array.isArray(fx) ? fx : (typeof fx === "object" && Array.isArray(fx.animations) ? fx.animations : null);
+        if (!list) {
+          errors.push(`\`board.${fxField}\` must be an animation profile object with an \`animations\` array (or an array of animations).`);
+          continue;
+        }
+        for (let i = 0; i < list.length; i += 1) {
+          const anim = list[i];
+          if (!anim || typeof anim !== "object") {
+            errors.push(`\`board.${fxField}.animations[${i}]\` must be an object.`);
+            continue;
+          }
+          const t = String(anim.assetType || "coded").trim().toLowerCase();
+          if (t === "gif" || t === "mp4") {
+            const exts = t === "mp4" ? [".mp4"] : [".gif"];
+            if (!isAllowedBoardAssetPath(id, anim.assetRef, exts)) {
+              errors.push(`\`board.${fxField}.animations[${i}].assetRef\` must be a safe '${exts[0]}' path under '/extensions/${id}/' or '/resources/'.`);
+            }
+          }
+          for (const sf of SOUND_REF_FIELDS) {
+            if (anim[sf] !== undefined && anim[sf] !== null && anim[sf] !== "" && anim[sf] !== "none") {
+              if (!isAllowedBoardAssetPath(id, anim[sf], ALLOWED_AUDIO_EXTS)) {
+                errors.push(`\`board.${fxField}.animations[${i}].${sf}\` must be a safe audio path under '/extensions/${id}/' or '/resources/'.`);
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -932,6 +1103,18 @@ export function buildVirtualAddonBoard(addonMeta) {
   const imageSrc = board.imageSrc || `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   const roomCatalog = Array.isArray(board.rooms) ? board.rooms : [];
   const roomClusters = Array.isArray(board.clusters) ? board.clusters : [];
+  const playAreas = Array.isArray(board.playAreas) && board.playAreas.length > 0
+    ? board.playAreas
+    : (roomCatalog.length > 0
+      ? [{ id: "play-area-1", name: "Play Area 1", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]] }]
+      : []);
+  const selectedPlayAreaId = playAreas.length > 0
+    ? (board.selectedPlayAreaId && playAreas.some(a => a.id === board.selectedPlayAreaId) ? board.selectedPlayAreaId : playAreas[0].id)
+    : undefined;
+  const insideFx = board.insideFx ? { animations: [], ...board.insideFx } : { animations: [] };
+  const outsideFx = board.outsideFx ? { enabled: false, animations: [], ...board.outsideFx } : { enabled: false, animations: [] };
+  const roomFx = board.roomFx ? { animations: [], ...board.roomFx } : { animations: [] };
+  const defaultAnimations = Array.isArray(board.defaultAnimations) ? board.defaultAnimations : [];
 
   return {
     schema: "tt-beamer.board.v2",
@@ -950,10 +1133,7 @@ export function buildVirtualAddonBoard(addonMeta) {
     },
     roomCatalog,
     roomClusters,
-    ...(roomCatalog.length > 0 ? {
-      playAreas: [{ id: "play-area-1", name: "Play Area 1", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]] }],
-      selectedPlayAreaId: "play-area-1",
-    } : {}),
+    ...(playAreas.length > 0 ? { playAreas, selectedPlayAreaId } : {}),
     platform: {
       schema: "tt-beamer.platform.v1",
       gameCategory: "addon",
@@ -981,8 +1161,9 @@ export function buildVirtualAddonBoard(addonMeta) {
         outputModule: addonMeta.outputModule || addonMeta.outputScript || null,
       },
     },
-    insideFx: { animations: [] },
-    outsideFx: { enabled: false, animations: [] },
-    roomFx: { animations: [] },
+    insideFx,
+    outsideFx,
+    roomFx,
+    ...(defaultAnimations.length > 0 ? { defaultAnimations } : {}),
   };
 }

@@ -128,7 +128,7 @@ extensions/
 
 ---
 
-## 3. Server SDK (`src/server/addon-sdk.mjs` — v1.1.0)
+## 3. Server SDK (`src/server/addon-sdk.mjs` — v1.2.0)
 
 ```js
 import path from "node:path";
@@ -226,7 +226,11 @@ export default defineAddon({
 | `imageWidth` / `imageHeight` | derived from `aspectRatio` | Reference canvas dimensions for the board |
 | `rooms` | `[]` | Optional array of named polygon/hex zones (`{ id, name, polygon: [[x, y], ...], x, y, radius, meta }`, normalized `[0..1]`). Enables printed-board tap hit-testing (`sdk.surface.onTap`), room animations, and default full-board `playAreas` |
 | `clusters` | `[]` | Optional array of room groups (`{ clusterId, name, roomIds }`) |
+| `playAreas` | auto (when `rooms` present) | Optional custom play-area polygons (`{ id, name, kind, polygon, holes }`) for inside/outside effects |
+| `roomFx` / `insideFx` / `outsideFx` | `{ animations: [] }` | Optional native TableTop Beamer animation profiles (`coded`, `gif`, `mp4`) with `assetRef` and audio paths under `/extensions/<id>/...` or `/resources/...` (served via `createStaticAssetHandler`) |
+| `defaultAnimations` | `[]` | Optional native animations (`{ scope: "room" \| "cluster" \| "global", type, roomId, clusterId, ... }`) started automatically when the board loads |
 | `hideRoomLabels` | `false` | Set `true` for dense hex/grid printed boards (e.g. Mr. Jack, Catan) to hide SVG room text labels while keeping room polygons & hit-testing active |
+| `disableBuiltinRoomClick` | same as `hideClassicBoardPanels` | Disables built-in Dashboard room-click animations & selection highlights on `[data-room-id]` polygons so `sdk.surface.onTap(...)` has exclusive control without firing classic room FX |
 | `camera` | `{ mode: "highres", highRes: true, fps: 2, liveFpsControl: false }` | Preferred `/output/` camera capture mode while this board is active. Set `{ mode: "live", highRes: false, fps: 10, liveFpsControl: true }` for smooth live video (matching Wargame / RPG; `2 fps` automatically switches to full 4K, and **Auto calibrate** always uses 4K) |
 | `calibrationMode` | `"table"` | `"table"` makes **Calibrate** and **Auto calibrate** calibrate the full physical table surface (like Wargame / RPG); `"board"` uses printed-board calibration |
 | `disabledSettingsTabs` | `["rooms", "areas", "objects", "animations"]` | Settings subtabs disabled while this board is active (pass `[]` for hybrid games that also use TableTop Beamer's built-in room/animation editors) |
@@ -240,7 +244,7 @@ export default defineAddon({
 
 ---
 
-## 4. Client SDK (`src/app/lib/addon-sdk.js` — v1.1.0)
+## 4. Client SDK (`src/app/lib/addon-sdk.js` — v1.2.0)
 
 Your `dashboardModule` exports `async function mount(sdk)` and returns a cleanup function (or uses `sdk.onCleanup(...)`).
 
@@ -332,7 +336,7 @@ const upload = sdk.ui.createFileUploadButton("Upload board photo", {
 | `sdk.invokeAction(action, payload)` | Calls `POST /api/platform/extensions/<id>/action`, automatically feeds returned `snapshot` into TableTop Beamer's live state, and returns `{ ok, result, snapshot }` |
 | `sdk.state` | Synchronized board state across Dashboard, LAN phones/tablets, and `/ssr`: `get()`, `getBoardState()`, `refresh()`, `patch(patch, { reset })`, `onChange((snapshot, boardState) => ...)` (auto-cleaned on unmount) |
 | `sdk.canvas` | `registerOverlay(drawFn, { zIndex })` draws onto TableTop Beamer's calibrated, mesh-warped board canvas (`#fx-canvas`) on both Dashboard and `/ssr`; `registerHud(drawHudFn, { zIndex })` composites an unwarped `/ssr` projector HUD (e.g. turn banner / edge markers) into the single output canvas |
-| `sdk.surface` | `getDefinition()` (live board definition with `rooms` & `clusters`), `hitTestRoom(x, y)` (normalized `[0..1]` polygon hit-test), `onTap(handler, { slopPx })` (ignores pan/drag & align mode), `refresh({ reloadImage })` (reloads board catalog and cache-busts `#board-image`) |
+| `sdk.surface` | `getDefinition()` (live board definition with `rooms` & `clusters`), `hitTestRoom(x, y)` (normalized `[0..1]` polygon hit-test), `onTap(handler, { slopPx, suppressRoomClick })` (ignores pan/drag & align mode; optional `suppressRoomClick: true` suppresses built-in room clicks), `refresh({ reloadImage })` (reloads board catalog first, then cache-busts `#board-image` safely across Chromium & Firefox without losing the updated image on snapshot reapplies) |
 | `sdk.audio` | `play(relOrUrl, { volume, loop })` (auto-stopped on unmount), `stopAll()`, `speak(text, { language, voiceModel, fallbackBrowser })` (uses `POST /api/platform/tts/speak` with browser `speechSynthesis` fallback) |
 | `sdk.animations` | `ping({ x, y, color, label })` (3s pulsing spotlight on Dashboard + Projector), `setHighlights(list, { append })`, `clearHighlights()`, `clearAll()` |
 | `sdk.events` | `subscribe(relPath, handlers)` opens a scoped `EventSource` under `/extensions/<id>/`, auto-parses JSON payloads, and closes cleanly on unmount |

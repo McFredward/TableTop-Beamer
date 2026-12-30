@@ -16,6 +16,7 @@ function resolveSoundPath(animation) {
   const ref = typeof animation?.soundAssetRef === "string" ? animation.soundAssetRef.trim() : "";
   if (!ref || ref === "none") return null;
   if (/^\/resources\/sounds\/.+\.(mp3|wav|ogg|m4a)$/i.test(ref)) return ref;
+  if (/^\/extensions\/[a-z0-9][a-z0-9-]{0,63}\/[^\s\\\0]+\.(mp3|wav|ogg|m4a)$/i.test(ref) && !ref.includes("..")) return ref;
   if (/^[^/]+\.(mp3|wav|ogg|m4a)$/i.test(ref)) return `/resources/sounds/${ref}`;
   return null;
 }
@@ -436,7 +437,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const offSpeechLanguage = sub.onSpeechLanguageChange?.(preloadSelectedSounds);
   const offSoundAssets = sub.onSoundAssetsChange?.(path => {
     speechAssetsRequest = null;
-    if (typeof path === "string" && path.startsWith("/resources/sounds/")) {
+    if (typeof path === "string" && (path.startsWith("/resources/sounds/") || /^\/extensions\/[a-z0-9][a-z0-9-]{0,63}\//i.test(path))) {
       buffers.delete(path);
       shipAmbience.refresh(path);
     }

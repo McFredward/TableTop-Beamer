@@ -482,6 +482,9 @@
           .join(" "),
       );
       polygon.addEventListener("click", (event) => {
+        if (state.uiView === "dashboard" && document.body?.dataset?.addonDisableRoomClick === "1") {
+          return;
+        }
         if (performance.now() < (state.polygonEditor.suppressRoomClickUntil || 0)) {
           return;
         }
@@ -543,6 +546,7 @@
       if (
         state.selectedRoomId === room.id
         && ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL
+        && !(state.uiView === "dashboard" && document.body?.dataset?.addonDisableRoomClick === "1")
       ) {
         polygon.classList.add("is-selected");
       }

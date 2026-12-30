@@ -278,6 +278,8 @@
         path = inlineSoundRef;
       } else if (/^\/resources\/sounds\/.+\.(mp3|wav|ogg|m4a)$/i.test(inlineSoundRef)) {
         path = inlineSoundRef;
+      } else if (/^\/extensions\/[a-z0-9][a-z0-9-]{0,63}\/[^\s\\\0]+\.(mp3|wav|ogg|m4a)$/i.test(inlineSoundRef) && !inlineSoundRef.includes("..")) {
+        path = inlineSoundRef;
       } else {
         path = null;
       }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
+import vm from "node:vm";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,7 +23,7 @@ import {
   sendJson,
   validateAddonManifest,
 } from "../src/server/addon-sdk.mjs";
-import { ensureAddonCanvasRegistry } from "../src/app/lib/addon-sdk.js";
+import { createAddonClientContext, ensureAddonCanvasRegistry } from "../src/app/lib/addon-sdk.js";
 import { createGenericAiTtsService } from "../src/server/platform-extensions.mjs";
 import { createPlatformService } from "../src/server/platform-service.mjs";
 import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
@@ -2249,7 +2250,7 @@ test("local Git folder add-ons require a Git repo, support branch selection, tra
 });
 
 test("SDK v1.1.0 printed-board descriptor: rooms, clusters, dynamic imageSrc, hideRoomLabels, showPlatformFeatures, and validation", () => {
-  assert.equal(ADDON_SDK_VERSION, "1.1.0");
+  assert.equal(ADDON_SDK_VERSION, "1.2.0");
 
   const hexPoly = [
     [0.10, 0.20], [0.14, 0.18], [0.18, 0.20],
@@ -2283,7 +2284,7 @@ test("SDK v1.1.0 printed-board descriptor: rooms, clusters, dynamic imageSrc, hi
     handleAction: async () => ({ ok: true }),
   });
 
-  assert.equal(manifest.sdkVersion, "1.1.0");
+  assert.equal(manifest.sdkVersion, ADDON_SDK_VERSION);
   assert.equal(manifest.board.calibrationMode, "board");
   assert.equal(manifest.board.hasCustomStage, false);
   assert.equal(manifest.board.hideClassicBoardPanels, false);
@@ -2523,5 +2524,165 @@ test("SDK v1.1.0 hostApi.storage, hostApi.board(), POST /api/platform/tts/speak,
     assert.equal(registry.hasActiveHud("hex-demo"), false);
   } finally {
     await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("SDK v1.2.0 native board animations (coded, gif, mp4, audio under /extensions/<id>/), disableBuiltinRoomClick, and Firefox-safe image reload", async () => {
+  // 1. Server SDK: roomFx / insideFx / outsideFx / defaultAnimations / playAreas + disableBuiltinRoomClick defaults
+  const hexPoly = [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2], [0.1, 0.2]];
+  const manifest = defineAddon({
+    id: "fx-addon",
+    name: "FX Addon",
+    version: "1.0.0",
+    board: {
+      id: "fx-addon",
+      name: "FX Addon",
+      hasCustomStage: false,
+      calibrationMode: "board",
+      hideClassicBoardPanels: true,
+      rooms: [{ id: "r1", name: "Keep", polygon: hexPoly }],
+      playAreas: [{ id: "main-area", name: "Main", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]] }],
+      roomFx: {
+        selectedAnimationId: "torch",
+        animations: [
+          {
+            id: "torch",
+            name: "Torch",
+            assetType: "gif",
+            assetRef: "/extensions/fx-addon/media/torch.gif",
+            soundAssetRef: "/extensions/fx-addon/media/torch.mp3",
+          },
+          {
+            id: "glow",
+            name: "Glow",
+            assetType: "coded",
+            assetRef: "heat",
+          },
+        ],
+      },
+      outsideFx: {
+        enabled: true,
+        selectedAnimationId: "blizzard",
+        animations: [
+          {
+            id: "blizzard",
+            name: "Blizzard",
+            assetType: "mp4",
+            assetRef: "/extensions/fx-addon/media/blizzard.mp4",
+            soundAssetRef: "/extensions/fx-addon/media/wind.ogg",
+          },
+        ],
+      },
+      insideFx: [
+        { id: "quake", name: "Quake", assetType: "coded", assetRef: "hull-flicker" },
+      ],
+      defaultAnimations: [
+        { scope: "room", type: "torch", roomId: "r1", soundAssetRef: "/extensions/fx-addon/media/torch.mp3" },
+      ],
+    },
+    dashboardModule: "/extensions/fx-addon/dash.js",
+    handleAction: async () => ({ ok: true }),
+  });
+
+  assert.equal(manifest.board.disableBuiltinRoomClick, true, "Defaults to true when hideClassicBoardPanels is true");
+  const virtual = buildVirtualAddonBoard(manifest);
+  assert.equal(virtual.playAreas[0].id, "main-area");
+  assert.equal(virtual.selectedPlayAreaId, "main-area");
+  assert.equal(virtual.roomFx.animations.length, 2);
+  assert.equal(virtual.roomFx.animations[0].assetRef, "/extensions/fx-addon/media/torch.gif");
+  assert.equal(virtual.roomFx.animations[0].soundAssetRef, "/extensions/fx-addon/media/torch.mp3");
+  assert.equal(virtual.outsideFx.enabled, true);
+  assert.equal(virtual.outsideFx.animations[0].assetRef, "/extensions/fx-addon/media/blizzard.mp4");
+  assert.equal(virtual.insideFx.animations.length, 1);
+  assert.equal(virtual.defaultAnimations.length, 1);
+  assert.equal(virtual.defaultAnimations[0].boardId, "fx-addon");
+
+  // Hybrid board with hideClassicBoardPanels: false defaults disableBuiltinRoomClick to false, and honors explicit override
+  const hybrid = defineAddonBoard("fx-addon", { id: "fx-addon", hideClassicBoardPanels: false });
+  assert.equal(hybrid.disableBuiltinRoomClick, false);
+  const hybridLocked = defineAddonBoard("fx-addon", { id: "fx-addon", hideClassicBoardPanels: false, disableBuiltinRoomClick: true });
+  assert.equal(hybridLocked.disableBuiltinRoomClick, true);
+
+  // Security validation: reject cross-addon or traversal paths in native animations
+  const badAnim = validateAddonManifest({
+    id: "fx-addon",
+    name: "FX Addon",
+    version: "1.0.0",
+    board: {
+      roomFx: {
+        animations: [
+          { id: "evil-gif", assetType: "gif", assetRef: "/extensions/other-addon/steal.gif" },
+          { id: "evil-snd", assetType: "coded", assetRef: "heat", soundAssetRef: "/extensions/fx-addon/../secret.mp3" },
+        ],
+      },
+    },
+    handleAction: async () => ({}),
+  });
+  assert.equal(badAnim.ok, false);
+  assert.ok(badAnim.errors.some(e => e.includes("assetRef")));
+  assert.ok(badAnim.errors.some(e => e.includes("soundAssetRef")));
+
+  // 2. Runtime asset-ref & sound normalizers accept /extensions/<id>/... and reject traversal
+  const refsSandbox = { window: {}, Array, String, Set, Boolean };
+  vm.runInNewContext(await readFile(new URL("../src/app/runtime/state/runtime-asset-refs.js", import.meta.url), "utf8"), refsSandbox);
+  refsSandbox.window.TT_BEAMER_RUNTIME_ASSET_REFS.init({
+    ALL_CODED_EFFECT_TYPES: ["heat", "hull-flicker", "outside-space"],
+    normalizeRoomAssetType: (t) => t || "coded",
+    normalizeInsideAssetType: (t) => t || "coded",
+    normalizeOutsideAssetType: (t) => t || "coded",
+    getOutsideResourceAssets: () => ["/resources/animations/fire.gif", "/resources/animations/space.mp4"],
+  });
+  const refsApi = refsSandbox.window.TT_BEAMER_RUNTIME_ASSET_REFS;
+  assert.equal(
+    refsApi.normalizeRoomAssetRefForType("gif", "/extensions/fx-addon/media/torch.gif"),
+    "/extensions/fx-addon/media/torch.gif",
+  );
+  assert.equal(
+    refsApi.normalizeOutsideAssetRefForType("mp4", "/extensions/fx-addon/media/blizzard.mp4"),
+    "/extensions/fx-addon/media/blizzard.mp4",
+  );
+  assert.equal(
+    refsApi.normalizeRoomAssetRefForType("gif", "/extensions/fx-addon/../escape.gif"),
+    "/resources/animations/fire.gif",
+  );
+
+  // 3. Firefox-safe sdk.surface.refresh({ reloadImage: true }): onRefreshBoard runs FIRST, then cache-busted src is set
+  const eventsOrder = [];
+  const fakeImg = {
+    _src: "/extensions/fx-addon/api/board.png",
+    listeners: new Map(),
+    getAttribute(k) { return k === "src" ? this._src : null; },
+    set src(val) {
+      this._src = val;
+      eventsOrder.push(`img.src=${val}`);
+      const fn = this.listeners.get("load");
+      if (fn) { this.listeners.delete("load"); fn(); }
+    },
+    get src() { return this._src; },
+    addEventListener(ev, fn) { this.listeners.set(ev, fn); },
+    removeEventListener(ev) { this.listeners.delete(ev); },
+  };
+  const prevDocument = globalThis.document;
+  globalThis.document = {
+    getElementById: (id) => (id === "board-image" ? fakeImg : null),
+    body: { dataset: {} },
+  };
+  try {
+    const sdk = createAddonClientContext({
+      addonId: "fx-addon",
+      boardId: "fx-addon",
+      onRefreshBoard: async () => {
+        eventsOrder.push("onRefreshBoard");
+        // Simulate same-board switchBoard reverting/leaving base URL before reloadImage runs
+        fakeImg._src = "/extensions/fx-addon/api/board.png";
+      },
+    });
+    await sdk.surface.refresh({ reloadImage: true });
+    assert.equal(eventsOrder[0], "onRefreshBoard", "Board catalog refresh must settle BEFORE setting cache-busted image URL");
+    assert.match(eventsOrder[1], /^img\.src=\/extensions\/fx-addon\/api\/board\.png\?_ttb_r=\d+-1$/);
+    assert.match(fakeImg.src, /\?_ttb_r=\d+-1$/, "Final #board-image src must retain the unique cache-buster for Firefox");
+    sdk.dispose();
+  } finally {
+    globalThis.document = prevDocument;
   }
 });
