@@ -4,7 +4,7 @@
 import {
   getActionCardSectionBounds,
   INTRUDER_ACTION_CARD_BACK,
-} from "../../lib/domain/xeno-ai-cards.js";
+} from "./domain/xeno-ai-cards.js";
 import {
   computeBoardScanSweepState,
   computeCardScanStageState,
@@ -16,8 +16,8 @@ import {
   getFindingSubCaption,
   normalizeXenoAiHudLayout,
   projectXenoHudCorners,
-} from "../../lib/domain/xeno-ai.js";
-import { getVirtualSurfaceNode } from "../../lib/domain/xeno-ai-topology.js";
+} from "./domain/xeno-ai.js";
+import { getVirtualSurfaceNode } from "./domain/xeno-ai-topology.js";
 
 const imageCache = new Map();
 

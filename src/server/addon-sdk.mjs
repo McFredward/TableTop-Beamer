@@ -595,6 +595,17 @@ export function validateAddonManifest(raw) {
       }
     }
   }
+  if (raw.bootModules !== undefined && raw.bootModules !== null) {
+    if (!Array.isArray(raw.bootModules) || raw.bootModules.length > 16) {
+      errors.push("`bootModules` must be an array of up to 16 client module routes.");
+    } else {
+      for (let i = 0; i < raw.bootModules.length; i += 1) {
+        if (!normalizeAddonRoutePath(id, raw.bootModules[i])) {
+          errors.push(`\`bootModules[${i}]\` must start with '/extensions/${id}/' and contain no '..' or spaces.`);
+        }
+      }
+    }
+  }
 
   function validateBoardDescriptor(rawBoard, labelPrefix) {
     if (typeof rawBoard !== "object" || rawBoard === null || Array.isArray(rawBoard)) {
@@ -791,6 +802,9 @@ export function defineAddon(spec) {
   const cameraModels = defineAddonCameraModels(spec.cameraModels);
   const outputModule = normalizeAddonRoutePath(id, spec.outputModule ?? spec.outputScript);
   const outputAudioModule = normalizeAddonRoutePath(id, spec.outputAudioModule);
+  const bootModules = Array.isArray(spec.bootModules)
+    ? [...new Set(spec.bootModules.map(p => normalizeAddonRoutePath(id, p)).filter(Boolean))]
+    : [];
   return {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
     id,
@@ -804,6 +818,7 @@ export function defineAddon(spec) {
     settings,
     models,
     ...(cameraModels.length > 0 ? { cameraModels } : {}),
+    ...(bootModules.length > 0 ? { bootModules } : {}),
     dashboardModule: normalizeAddonRoutePath(id, spec.dashboardModule),
     settingsModule: settings?.board ?? normalizeAddonRoutePath(id, spec.settingsModule),
     outputModule,

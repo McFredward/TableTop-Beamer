@@ -1,10 +1,10 @@
 // Dedicated HTTP route handler for `/api/xeno-ai/*`.
 // All credential / provider auth endpoints enforce loopback-only access via `isLocalCameraRequest`.
 
-import { normalizeXenoAiConfig, normalizeXenoAiHudLayout } from "../app/lib/domain/xeno-ai.js";
-import { EVENT_CARDS, getEventCardsForBoard, INTRUDER_ATTACK_CARDS, LOCKDOWN_EVENT_CARDS } from "../app/lib/domain/xeno-ai-cards.js";
-import { isXenoAiSupportedBoard } from "../app/lib/domain/xeno-ai-topology.js";
-import { isLocalCameraRequest } from "./camera-vision.mjs";
+import { normalizeXenoAiConfig, normalizeXenoAiHudLayout } from "../page/domain/xeno-ai.js";
+import { EVENT_CARDS, getEventCardsForBoard, INTRUDER_ATTACK_CARDS, LOCKDOWN_EVENT_CARDS } from "../page/domain/xeno-ai-cards.js";
+import { isXenoAiSupportedBoard } from "../page/domain/xeno-ai-topology.js";
+import { isLocalCameraRequest } from "../../../src/server/camera-vision.mjs";
 
 export function createXenoAiRouteHandler({
   engine,

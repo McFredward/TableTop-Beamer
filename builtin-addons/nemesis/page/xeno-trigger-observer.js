@@ -6,9 +6,9 @@
 // 3. Maps EdgeCrafter detections onto Nemesis/Lockdown rooms (001..027) & corridors and builds
 //    room-labeled board snapshots / card-scanner crops for maximum AI vision accuracy.
 
-import { boardPointAtProjection, projectorPointOnCamera } from "../../lib/domain/projection-objects.js";
-import { computeXenoHudBoardCorners, projectXenoHudCorners } from "../../lib/domain/xeno-ai.js";
-import { getVirtualSurfaceNodes, normalizeRoomNumber } from "../../lib/domain/xeno-ai-topology.js";
+import { boardPointAtProjection, projectorPointOnCamera } from "../../../src/app/lib/domain/projection-objects.js";
+import { computeXenoHudBoardCorners, projectXenoHudCorners } from "./domain/xeno-ai.js";
+import { getVirtualSurfaceNodes, normalizeRoomNumber } from "./domain/xeno-ai-topology.js";
 
 // Pure ROI patch comparison & debounce detector (fully unit-testable in Node without DOM/Canvas).
 // Supports BOTH high-res 2D RGB patches (e.g. 48x48x3 with lighting-compensated connected-blob

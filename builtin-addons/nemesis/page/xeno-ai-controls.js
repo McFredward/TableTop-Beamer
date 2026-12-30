@@ -1,7 +1,7 @@
 // Dashboard controls, Settings provider/auth UI, interactive HUD positioning, and
 // camera Trigger Pad / Card Scanner loop for the optional Nemesis AI Xeno Player module.
 
-import xenoHud, { getCardScannerSubRect } from "../render/runtime-xeno-hud.js";
+import xenoHud, { getCardScannerSubRect } from "./runtime-xeno-hud.js";
 import {
   DEFAULT_XENO_AI_HUD_LAYOUT,
   DEFAULT_XENO_VOICE_PROFILE,
@@ -11,8 +11,8 @@ import {
   computeMovedXenoHudLayout,
   computeResizedXenoHudLayout,
   getXenoTriggerWellSubRect,
-} from "../../lib/domain/xeno-ai.js";
-import { isXenoAiSupportedBoard } from "../../lib/domain/xeno-ai-topology.js";
+} from "./domain/xeno-ai.js";
+import { isXenoAiSupportedBoard } from "./domain/xeno-ai-topology.js";
 import {
   buildAnnotatedBoardJpeg,
   buildCameraProjectionHomographies,
@@ -33,11 +33,11 @@ import {
   selectCloseUpRoomIds,
   shiftCameraQuad,
   summarizeBoardDetections,
-} from "../vision/xeno-trigger-observer.js";
-import { readBitmap } from "../calibration/calibration-images.js";
-import { isClassicNemesisBoard } from "../vision/game-observer.js";
-import { readBoardObjects, readCameraBitmap, registerCameraBoard } from "../vision/camera-board-readings.js";
-import { playProcessedXenoVoice } from "../output-receiver/output-xeno-audio.js";
+} from "./xeno-trigger-observer.js";
+import { readBitmap } from "../../../src/app/runtime/calibration/calibration-images.js";
+import { isClassicNemesisBoard } from "../../../src/app/runtime/vision/game-observer.js";
+import { readBoardObjects, readCameraBitmap, registerCameraBoard } from "../../../src/app/runtime/vision/camera-board-readings.js";
+import { playProcessedXenoVoice } from "./output-xeno-audio.js";
 
 async function apiJson(url, body = undefined) {
   const res = await fetch(url, {

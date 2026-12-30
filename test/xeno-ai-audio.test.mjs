@@ -8,7 +8,7 @@ import {
   XENO_VOICE_MODELS,
   normalizeXenoAiConfig,
   normalizeXenoVoiceModel,
-} from "../src/app/lib/domain/xeno-ai.js";
+} from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
 import {
   buildVenvEnv,
   buildXenoSpokenNarration,
@@ -17,8 +17,8 @@ import {
   resolveTorchWheelIndexes,
   wrapPcm16MonoToWav,
 } from "../src/server/xeno-ai-voice.mjs";
-import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
-import { createXenoAiRouteHandler } from "../src/server/xeno-ai-routes.mjs";
+import { createXenoAiEngine } from "../builtin-addons/nemesis/server/xeno-ai-engine.mjs";
+import { createXenoAiRouteHandler } from "../builtin-addons/nemesis/server/xeno-ai-routes.mjs";
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -188,7 +188,7 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
   assert.match(moveBtnDe, /Dashboard/);
 
   // Real downloaded CC0 board-scanning audio asset exists on disk
-  const scanSfxPath = path.join(process.cwd(), "resources/sounds/xeno/xeno-board-scan.mp3");
+  const scanSfxPath = path.join(process.cwd(), "builtin-addons/nemesis/resources/sounds/xeno/xeno-board-scan.mp3");
   assert.ok(fs.existsSync(scanSfxPath) && fs.statSync(scanSfxPath).size > 20_000, "xeno-board-scan.mp3 must exist");
 });
 

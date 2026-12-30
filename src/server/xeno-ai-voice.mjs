@@ -23,7 +23,7 @@ import {
   XENO_VOICE_MODELS,
   normalizeXenoVoiceModel,
   normalizeXenoVoiceProfile,
-} from "../app/lib/domain/xeno-ai.js";
+} from "../app/lib/domain/ai-voice-models.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");

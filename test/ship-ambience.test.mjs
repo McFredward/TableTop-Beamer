@@ -58,7 +58,7 @@ test("Lockdown uses the original Nemesis machinery with gentle background wind",
 
 test("the Nemesis finales transition from jump ambience to local fire and then ship-wide fire", async () => {
   const drive = "/resources/sounds/ambience/nemesis-hyperspace-drive.ogg";
-  assert((await readFile(new URL(`..${drive}`, import.meta.url))).length > 0);
+  assert((await readFile(new URL(`../builtin-addons/nemesis${drive}`, import.meta.url))).length > 0);
   for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
     const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
     const ambience = boardShipAmbience(board);
@@ -149,7 +149,7 @@ test("all Nemesis boards configure distant alien shrieks whose assets exist on d
     assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-far-call.ogg"));
     assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-vent-shriek.ogg"));
     for (const assetRef of [...alien.assets, ...alien.rareAssets]) {
-      const bytes = await readFile(new URL(`..${assetRef}`, import.meta.url));
+      const bytes = await readFile(new URL(`../builtin-addons/nemesis${assetRef}`, import.meta.url));
       assert.ok(bytes.length > 0, `${boardId} asset ${assetRef} should be non-empty`);
     }
   }

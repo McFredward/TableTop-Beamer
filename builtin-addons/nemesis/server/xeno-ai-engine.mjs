@@ -24,15 +24,15 @@ import {
   normalizeXenoAiHudLayout,
   syncMatchMetamorphosisRule,
   validateXenoDecision,
-} from "../app/lib/domain/xeno-ai.js";
-import { getAttackCard, getEventCard } from "../app/lib/domain/xeno-ai-cards.js";
-import { isXenoAiSupportedBoard } from "../app/lib/domain/xeno-ai-topology.js";
-import { buildXenoSpokenNarration } from "./xeno-ai-voice.mjs";
+} from "../page/domain/xeno-ai.js";
+import { getAttackCard, getEventCard } from "../page/domain/xeno-ai-cards.js";
+import { isXenoAiSupportedBoard } from "../page/domain/xeno-ai-topology.js";
+import { buildXenoSpokenNarration } from "../../../src/server/xeno-ai-voice.mjs";
 import {
   XENO_CARD_SCAN_SCHEMA,
   XENO_CHAT_SCHEMA,
   XENO_TURN_DECISION_SCHEMA,
-} from "./xeno-ai-providers.mjs";
+} from "../../../src/server/xeno-ai-providers.mjs";
 import {
   buildCardScanPrompt,
   buildCardScanSystemPrompt,

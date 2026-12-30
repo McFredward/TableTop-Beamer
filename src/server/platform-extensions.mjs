@@ -149,6 +149,7 @@ export function createPlatformExtensionHost({
   const lifecycleHooks = new Map(); // extensionId -> { isBoardOverlayActive, onBoardChanged, onTrackReading, getLiveSnapshotSlice }
   const addonAssets = new Map(); // routePath -> { extensionId, filePath, allowedBaseDir }
   const addonResources = new Set(); // "/resources/..."
+  const boardFieldNormalizers = new Map(); // fieldName -> { extensionId, fn }
   let discoveryPromise = null;
 
   function normalizeExtensionRoutePath(extensionId, rawPath) {
@@ -227,6 +228,11 @@ export function createPlatformExtensionHost({
           if (item.route.startsWith("/resources/")) addonResources.add(item.route);
         }
       },
+      registerBoardFieldNormalizer: (fieldName, fn) => {
+        if (typeof fieldName === "string" && fieldName.trim() && typeof fn === "function") {
+          boardFieldNormalizers.set(fieldName.trim(), { extensionId, fn });
+        }
+      },
       getAiCapabilities: ai.getCapabilities,
       speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
       promptAi: ai.prompt,
@@ -291,6 +297,9 @@ export function createPlatformExtensionHost({
     const settingsModule = normalizeExtensionRoutePath(extension.id, extension.settings?.board ?? extension.settingsModule);
     const outputModule = normalizeExtensionRoutePath(extension.id, extension.outputModule ?? extension.outputScript);
     const outputAudioModule = normalizeExtensionRoutePath(extension.id, extension.outputAudioModule);
+    const bootModules = Array.isArray(extension.bootModules)
+      ? [...new Set(extension.bootModules.map(p => normalizeExtensionRoutePath(extension.id, p)).filter(Boolean))]
+      : [];
     const rawBoards = Array.isArray(extension.boards) && extension.boards.length > 0
       ? extension.boards
       : (extension.board ? [extension.board] : []);
@@ -324,6 +333,7 @@ export function createPlatformExtensionHost({
       settings,
       models,
       ...(cameraModels.length > 0 ? { cameraModels } : {}),
+      ...(bootModules.length > 0 ? { bootModules } : {}),
       dashboardModule,
       settingsModule,
       outputModule,
@@ -376,6 +386,9 @@ export function createPlatformExtensionHost({
         addonAssets.delete(k);
         addonResources.delete(k);
       }
+    }
+    for (const [k, v] of boardFieldNormalizers.entries()) {
+      if (v.extensionId === extensionId) boardFieldNormalizers.delete(k);
     }
     if (existing.dispose) {
       try {
@@ -594,6 +607,20 @@ export function createPlatformExtensionHost({
     return [...addonResources];
   }
 
+  function listAddonAssetEntries() {
+    return [...addonAssets.entries()];
+  }
+
+  function normalizeBoardField(fieldName, value, boardId) {
+    const entry = boardFieldNormalizers.get(fieldName);
+    if (!entry) return value;
+    try {
+      return entry.fn(value, boardId);
+    } catch {
+      return value;
+    }
+  }
+
   function getCameraModelPresetsFromExtensions() {
     const out = [];
     for (const record of extensions.values()) {
@@ -625,6 +652,8 @@ export function createPlatformExtensionHost({
     collectLiveSnapshotSlices,
     resolveAddonAsset,
     listAddonResourcePaths,
+    listAddonAssetEntries,
+    normalizeBoardField,
     has: (id) => extensions.has(id),
     getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
     speak: (opts) => aiTtsService ? aiTtsService.speak(opts) : Promise.resolve({ ok: false, synthesized: false }),

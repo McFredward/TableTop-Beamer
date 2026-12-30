@@ -77,7 +77,7 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
     assert.equal((await noCamVis.json()).needsCamera, true);
 
     // Helper to push a live camera JPEG frame through the real /api/camera/frame endpoint
-    const sampleJpeg = await readFile(path.join(ROOT, "resources/xeno-ai/cards/en/action/action-01.jpg"));
+    const sampleJpeg = await readFile(path.join(ROOT, "builtin-addons/nemesis/resources/xeno-ai/cards/en/action/action-01.jpg"));
     async function pushLiveCameraFrame() {
       const up = await fetch(`${base}/api/camera/frame`, {
         method: "POST",

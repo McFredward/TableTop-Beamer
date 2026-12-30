@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
-import { mergeTacticalMemory, normalizeRingColor } from "../src/app/lib/domain/xeno-ai.js";
+import { createXenoAiEngine } from "../builtin-addons/nemesis/server/xeno-ai-engine.mjs";
+import { mergeTacticalMemory, normalizeRingColor } from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
 import { XENO_TURN_DECISION_SCHEMA, toGeminiSchema } from "../src/server/xeno-ai-providers.mjs";
 import {
   PLAYSTYLE_PROFILES,
@@ -12,7 +12,7 @@ import {
   buildCardScanSystemPrompt,
   buildXenoSystemPrompt,
   buildXenoTurnPrompt,
-} from "../src/server/xeno-ai-prompts.mjs";
+} from "../builtin-addons/nemesis/server/xeno-ai-prompts.mjs";
 
 test("Xeno AI engine handles marker trigger, retries illegal AI moves, runs card scanner, and completes on marker removal", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-engine-"));
@@ -201,7 +201,7 @@ test("Xeno AI engine starts disabled by default on restart, lists/resumes saved 
   const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-chat-"));
   try {
     const stateFilePath = path.join(dir, "runtime-xeno-ai.json");
-    const refPath = path.join(process.cwd(), "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg");
+    const refPath = path.join(process.cwd(), "builtin-addons", "nemesis", "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg");
     let turnImagesCount = 0;
     let turnNum = 0;
     let nowClock = 100_000;
@@ -1451,7 +1451,7 @@ test("Xeno AI engine attaches 4K Close-Up sheet, speaks PURSUIT targetCharacter,
     let capturedImages = [];
     let capturedPrompt = "";
     const spokenTexts = [];
-    const refPath = path.join(process.cwd(), "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg");
+    const refPath = path.join(process.cwd(), "builtin-addons", "nemesis", "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg");
 
     const engine = createXenoAiEngine({
       stateFilePath: path.join(dir, "runtime-xeno-ai.json"),

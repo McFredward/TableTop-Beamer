@@ -11,7 +11,7 @@ import {
   getActionCard,
   getAttackCard,
   getEventCard,
-} from "../src/app/lib/domain/xeno-ai-cards.js";
+} from "../builtin-addons/nemesis/page/domain/xeno-ai-cards.js";
 import {
   getBoardTopology,
   getLegalMovesFromRoom,
@@ -23,8 +23,8 @@ import {
   getVirtualSurfaceNode,
   getNeighborRooms,
   normalizeRoomNumber,
-} from "../src/app/lib/domain/xeno-ai-topology.js";
-import { buildXenoSystemPrompt } from "../src/server/xeno-ai-prompts.mjs";
+} from "../builtin-addons/nemesis/page/domain/xeno-ai-topology.js";
+import { buildXenoSystemPrompt } from "../builtin-addons/nemesis/server/xeno-ai-prompts.mjs";
 import {
   METAMORPHOSIS_CARD_ID,
   createInitialXenoMatch,
@@ -51,7 +51,7 @@ import {
   computeXenoHudBoardCorners,
   projectXenoHudCorners,
   getXenoTriggerWellSubRect,
-} from "../src/app/lib/domain/xeno-ai.js";
+} from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -275,7 +275,7 @@ test("Lockdown Event deck includes all Core + Intruder cards with local assets a
 
   for (const card of LOCKDOWN_EVENT_CARDS) {
     assert.ok(card.imageRef.startsWith("/resources/xeno-ai/cards/en/event-lockdown/"));
-    const absPath = path.join(process.cwd(), card.imageRef.replace(/^\//, ""));
+    const absPath = path.join(process.cwd(), "builtin-addons", "nemesis", card.imageRef.replace(/^\//, ""));
     assert.ok(existsSync(absPath), `Missing Lockdown Event card asset: ${absPath}`);
   }
 });

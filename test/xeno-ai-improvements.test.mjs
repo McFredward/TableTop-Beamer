@@ -20,8 +20,8 @@ import {
   normalizeXenoAiHudLayout,
   OFF_BOARD_SCAN_TIMING,
   sanitizePublicScanFocus,
-} from "../src/app/lib/domain/xeno-ai.js";
-import { createOutputXenoAudio } from "../src/app/runtime/output-receiver/output-xeno-audio.js";
+} from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
+import { createOutputXenoAudio } from "../builtin-addons/nemesis/page/output-xeno-audio.js";
 import {
   detectCyanCalibrationQuad,
   expandOrientedQuad,
@@ -29,15 +29,15 @@ import {
   isCameraSpotPopulated,
   selectCloseUpRoomIds,
   summarizeBoardDetections,
-} from "../src/app/runtime/vision/xeno-trigger-observer.js";
+} from "../builtin-addons/nemesis/page/xeno-trigger-observer.js";
 import {
   buildBoardObservationSummary,
   buildFastScoutPrompt,
   buildFastScoutSystemPrompt,
   buildXenoSystemPrompt,
   buildXenoTurnPrompt,
-} from "../src/server/xeno-ai-prompts.mjs";
-import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
+} from "../builtin-addons/nemesis/server/xeno-ai-prompts.mjs";
+import { createXenoAiEngine } from "../builtin-addons/nemesis/server/xeno-ai-engine.mjs";
 
 test("Point 1: hudRenderedSubRectCorners matches /ssr affine parallelogram & detectCyanCalibrationQuad locks pixel-exact offset", () => {
   const layout = normalizeXenoAiHudLayout({ x: 1.04, y: 0.07, width: 0.318, height: 0.79, rotationDeg: 0 });

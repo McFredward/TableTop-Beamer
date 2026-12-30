@@ -2,7 +2,7 @@
 // Plays on /output/ via output-audio-binder's shared Web Audio context (and exports
 // `playProcessedXenoVoice` so AI Settings "Test Voice" can audition with the exact same chain).
 
-import { computeOffBoardScanTimeline } from "../../lib/domain/xeno-ai.js";
+import { computeOffBoardScanTimeline } from "./domain/xeno-ai.js";
 
 const XENO_SFX_ASSETS = Object.freeze({
   boardScan: "/resources/sounds/xeno/xeno-board-scan.mp3",

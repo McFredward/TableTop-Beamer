@@ -28,7 +28,6 @@ import { createCalibrationSession } from "./src/server/calibration-session.mjs";
 import { createProjectionObjects } from "./src/server/projection-objects.mjs";
 import { createReleaseUpdater, isLocalUpdateRequest, UPDATE_EXIT_CODE } from "./src/server/release-update.mjs";
 import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objects.js";
-import { normalizeXenoAiConfig } from "./src/app/lib/domain/xeno-ai.js";
 import { createXenoCredentialsStore } from "./src/server/xeno-ai-credentials.mjs";
 import { createXenoAiProviders, extractJsonFromText, resolveCliBinary } from "./src/server/xeno-ai-providers.mjs";
 import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
@@ -3833,7 +3832,7 @@ async function _resolveAnimationMp4Source(assetUrl) {
     throw new Error(`invalid asset path: ${trimmed}`);
   }
   const relPath = trimmed.replace(/^\//, "");
-  const sourceAbsPath = path.join(ROOT_DIR, relPath);
+  let sourceAbsPath = path.join(ROOT_DIR, relPath);
   if (!sourceAbsPath.startsWith(RESOURCES_DIR)) {
     throw new Error(`asset escape: ${sourceAbsPath}`);
   }
@@ -3841,7 +3840,16 @@ async function _resolveAnimationMp4Source(assetUrl) {
   try {
     sourceStat = await stat(sourceAbsPath);
   } catch {
-    throw new Error(`asset not found: ${trimmed}`);
+    await builtinAddons.ensureDiscovered();
+    await platformExtensionHost.ensureDiscovered?.();
+    const fallback = builtinAddons.resolveAssetFile(trimmed) ?? platformExtensionHost.resolveAddonAsset?.(trimmed);
+    if (!fallback) throw new Error(`asset not found: ${trimmed}`);
+    sourceAbsPath = fallback.filePath;
+    try {
+      sourceStat = await stat(sourceAbsPath);
+    } catch {
+      throw new Error(`asset not found: ${trimmed}`);
+    }
   }
   const basename = path.basename(sourceAbsPath, ".mp4").replace(/[^a-zA-Z0-9._-]/g, "_");
   // Cache filename includes mtime so source replacement auto-invalidates.
@@ -4517,8 +4525,8 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
     if (inputBoard?.[field] !== undefined) {
       profileExtras[field] = field === "shipAmbience"
         ? normalizeShipAmbience(inputBoard[field])
-        : field === "xenoAi"
-          ? normalizeXenoAiConfig(inputBoard[field], boardId)
+        : platformExtensionHost?.normalizeBoardField
+          ? platformExtensionHost.normalizeBoardField(field, inputBoard[field], boardId)
           : inputBoard[field];
     }
   }
@@ -4935,10 +4943,10 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
       if (profile[field] !== undefined) {
         inner[field] = field === "shipAmbience"
           ? normalizeShipAmbience(profile[field])
-          : field === "xenoAi"
-            ? normalizeXenoAiConfig(profile[field], boardId)
-            : field === "platform"
-              ? normalizePlatformConfig(profile[field])
+          : field === "platform"
+            ? normalizePlatformConfig(profile[field])
+            : platformExtensionHost?.normalizeBoardField
+              ? platformExtensionHost.normalizeBoardField(field, profile[field], boardId)
               : profile[field];
       }
     }
@@ -5132,6 +5140,31 @@ async function synthesizeAssetManifestFromDisk() {
         );
       }
     }
+  }
+  // Include built-in and extension add-on animation & sound assets in the manifest
+  await builtinAddons.ensureDiscovered();
+  await platformExtensionHost.ensureDiscovered?.();
+  const addonResourceUrls = [
+    ...builtinAddons.listResourcePaths().map(url => [url, builtinAddons.resolveAssetFile(url)]),
+    ...(platformExtensionHost.listAddonAssetEntries?.() || []).filter(([url]) => url.startsWith("/resources/")),
+  ];
+  for (const [url, entry] of addonResourceUrls) {
+    if (!entry?.filePath || manifest.hashByPath[url]) continue;
+    const isAnim = url.startsWith("/resources/animations/");
+    const isSound = url.startsWith("/resources/sounds/");
+    if (!isAnim && !isSound) continue;
+    const cfg = isAnim ? ANIMATION_RESOURCE_CONFIG : SOUND_RESOURCE_CONFIG;
+    const ext = path.extname(url).replace(/^\./, "").toLowerCase();
+    if (!cfg.extensions.has(ext)) continue;
+    try {
+      const buf = await readFile(entry.filePath);
+      const fileStat = await stat(entry.filePath);
+      manifest.hashByPath[url] = {
+        hash: computeAssetHash(buf),
+        size: buf.length,
+        mtime: fileStat.mtime.toISOString(),
+      };
+    } catch { /* ignore unreadable add-on resource */ }
   }
   return manifest;
 }

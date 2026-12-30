@@ -2,7 +2,6 @@
 // Live sync owns animation lifetimes, including the stop for one-shot effects.
 import { bootOutputLiveSync } from "./output-live-sync.js";
 import { createOutputShipAmbience } from "./output-ship-ambience.js";
-import { createOutputXenoAudio } from "./output-xeno-audio.js";
 import { effectSoundPaths } from "../../lib/domain/effect-sequence.js";
 import { resolveSpeechAsset, speechAssetForLanguage } from "../../lib/domain/speech-language.js";
 
@@ -39,14 +38,6 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   let ambienceMix = sub.getShipAmbience?.() ?? null;
   const shipAmbience = createOutputShipAmbience({
     getOutput: getAudioOutput, readSound, wakeOutput, getReadyAt: () => readyAt, logger,
-  });
-  const xenoAudio = createOutputXenoAudio({
-    getOutput: getAudioOutput,
-    readSound,
-    wakeOutput,
-    getReadyAt: () => readyAt,
-    onAudibleChange: () => syncShipAmbience(),
-    logger,
   });
 
   const addonAudioControllers = new Map(); // moduleUrl -> { isAudible?, stop?, dispose? }
@@ -105,7 +96,6 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   function syncShipAmbience() {
     const mix = disconnectedAt === undefined ? ambienceMix : null;
     const foreground = mix !== null && (
-      xenoAudio.isAudible() ||
       anyAddonAudioAudible() ||
       [...active.values(), ...releasing.values()].some(playback => playback.audible)
     );
@@ -136,7 +126,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         } else if (
           (output.state === "suspended" || output.state === "interrupted")
           && disconnectedAt === undefined
-          && (ambienceMix !== null || active.size > 0 || releasing.size > 0 || xenoAudio.isAudible() || anyAddonAudioAudible())
+          && (ambienceMix !== null || active.size > 0 || releasing.size > 0 || anyAddonAudioAudible())
         ) {
           // PipeWire/HDMI audio glitch suspended AudioContext mid-session — auto-resume immediately!
           void wakeOutput(output)?.catch(() => {});
@@ -273,7 +263,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   function resetOutput() {
     clear();
     shipAmbience.stop();
-    xenoAudio.stop();
+    for (const ctrl of addonAudioControllers.values()) {
+      try { ctrl?.stop?.(); } catch {}
+    }
     buffers.clear();
     if (keepAlive) {
       keepAlive.stop();
@@ -501,15 +493,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     ambienceMix = gains;
     syncShipAmbience();
   });
-  const offXenoAi = sub.onXenoAiChange?.(snap => {
-    xenoAudio.updateSnapshot(snap);
-  });
-  if (sub.getXenoAi?.()) {
-    xenoAudio.updateSnapshot(sub.getXenoAi());
-  }
   const offDisconnect = sub.onDisconnect?.(() => {
     disconnectedAt ??= Date.now();
-    xenoAudio.stop();
     for (const ctrl of addonAudioControllers.values()) {
       try { ctrl?.stop?.(); } catch {}
     }
@@ -584,7 +569,10 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       offSpeechLanguage?.();
       offSoundAssets?.();
       offAmbience?.();
-      offXenoAi?.();
+      for (const ctrl of addonAudioControllers.values()) {
+        try { ctrl?.dispose?.(); } catch {}
+      }
+      addonAudioControllers.clear();
       offDisconnect?.();
       offConnect?.();
       wanted.clear();

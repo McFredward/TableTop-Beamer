@@ -8,14 +8,14 @@ import {
   formatAttackCatalogForPrompt,
   formatEventCatalogForPrompt,
   getActionCard,
-} from "../app/lib/domain/xeno-ai-cards.js";
+} from "../page/domain/xeno-ai-cards.js";
 import {
   formatTopologyForPrompt,
   getBoardTopology,
   getLegalMovesFromRoom,
   isLockdownBoard,
   normalizeRoomNumber,
-} from "../app/lib/domain/xeno-ai-topology.js";
+} from "../page/domain/xeno-ai-topology.js";
 
 export const PLAYSTYLE_PROFILES = Object.freeze({
   ruthless: Object.freeze({

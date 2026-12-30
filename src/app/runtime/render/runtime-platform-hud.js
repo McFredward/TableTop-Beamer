@@ -2,7 +2,7 @@
 // Renders modular black-background HUD panels (counter, stepper, timer, card,
 // status-grid, trigger-pad) beside the projected board on both /ssr output and Dashboard.
 
-import { computeProjectorBoardBounds } from "../../lib/domain/xeno-ai.js";
+import { computeProjectorBoardBounds } from "../../lib/domain/projector-bounds.js";
 import { normalizeHudConfig } from "../../lib/domain/platform-hud.js";
 
 let snapshot = null;

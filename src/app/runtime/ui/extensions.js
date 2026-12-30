@@ -6,6 +6,27 @@ import { createAddonClientContext } from "../../lib/addon-sdk.js";
 const SSR_POLL_INTERVAL_MS = 1500;
 const REMOVE_ARM_TIMEOUT_MS = 4500;
 const DISMISSED_ADDON_UPDATE_KEY = "ttb-dismissed-addon-updates";
+const loadedAddonBootModules = new Set();
+
+async function ensureAddonBootModules(extensionsList) {
+  if (!Array.isArray(extensionsList) || extensionsList.length === 0) return;
+  const loads = [];
+  for (const ext of extensionsList) {
+    if (!ext?.id || !Array.isArray(ext.bootModules)) continue;
+    const prefix = `/extensions/${ext.id}/`;
+    for (const modUrl of ext.bootModules) {
+      if (typeof modUrl !== "string" || !modUrl.startsWith(prefix) || loadedAddonBootModules.has(modUrl)) continue;
+      loadedAddonBootModules.add(modUrl);
+      loads.push(
+        import(modUrl).catch((err) => {
+          loadedAddonBootModules.delete(modUrl);
+          console.warn(`[extensions] Failed to load bootModule '${modUrl}':`, err?.message || err);
+        }),
+      );
+    }
+  }
+  if (loads.length) await Promise.all(loads);
+}
 
 function formatAddonVersion(raw) {
   const v = typeof raw === "string" ? raw.trim() : "";
@@ -165,6 +186,7 @@ function initSsrOutputHost() {
       if (!response.ok) return;
       const data = await response.json();
       extensions = Array.isArray(data?.extensions) ? data.extensions : [];
+      await ensureAddonBootModules(extensions);
       if (typeof data?.activeBoardId === "string" && data.activeBoardId) {
         activeBoardId = data.activeBoardId;
       } else {
@@ -1399,6 +1421,7 @@ function initDashboardExtensionsHost() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       state.extensions = Array.isArray(data?.extensions) ? data.extensions : [];
+      await ensureAddonBootModules(state.extensions);
       state.available = Array.isArray(data?.available) ? data.available : [];
       state.activeProgress = data?.activeProgress || null;
       state.localClient = Boolean(data?.localClient);

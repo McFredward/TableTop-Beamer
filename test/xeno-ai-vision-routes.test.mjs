@@ -12,9 +12,9 @@ import {
   hudSubRectCorners,
   mapProjectorRectToCamera,
   summarizeBoardDetections,
-} from "../src/app/runtime/vision/xeno-trigger-observer.js";
-import { applyHomography2D } from "../src/app/lib/domain/xeno-ai.js";
-import { createXenoAiRouteHandler } from "../src/server/xeno-ai-routes.mjs";
+} from "../builtin-addons/nemesis/page/xeno-trigger-observer.js";
+import { applyHomography2D } from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
+import { createXenoAiRouteHandler } from "../builtin-addons/nemesis/server/xeno-ai-routes.mjs";
 
 test("projectorPointOnCamera is the exact inverse of cameraPointOnProjector", () => {
   // Simple calibrated 2-triangle surface mapping camera [0.1..0.9, 0.1..0.9] <-> projector [0..1, 0..1]

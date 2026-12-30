@@ -1,19 +1,20 @@
 // TableTop Beamer Built-in SDK Add-on: Nemesis & Nemesis: Lockdown
-// Bundles all 4 official Nemesis/Lockdown boards, their high-resolution board art,
-// the EdgeCrafter/RF-DETR camera vision model catalog, and the AI Intruder (Xeno) Player.
-// Structured identically to external SDK add-ons so it can be developed, tested, or
-// extracted into its own repository without changing TableTop Beamer core.
+// Self-contained add-on bundling all 4 official Nemesis/Lockdown boards, board art,
+// EdgeCrafter/RF-DETR camera vision catalog, AI Intruder (Xeno) engine, prompts,
+// routes, HUD, trigger observer, audio engine, cards, and media resources.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStaticAssetHandler, defineAddon } from "../../src/server/addon-sdk.mjs";
-import { createXenoAiEngine } from "../../src/server/xeno-ai-engine.mjs";
-import { createXenoAiRouteHandler } from "../../src/server/xeno-ai-routes.mjs";
+import { normalizeXenoAiConfig } from "./page/domain/xeno-ai.js";
+import { createXenoAiEngine } from "./server/xeno-ai-engine.mjs";
+import { createXenoAiRouteHandler } from "./server/xeno-ai-routes.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BOARDS_DIR = path.join(__dirname, "boards");
 const ASSETS_DIR = path.join(__dirname, "config", "boards", "assets");
+const RESOURCES_DIR = path.join(__dirname, "resources");
 const PAGE_DIR = path.join(__dirname, "page");
 
 const BOARD_FILES = [
@@ -70,16 +71,22 @@ function loadCameraModels() {
   }
 }
 
-function collectBoardAssetEntries() {
-  if (!existsSync(ASSETS_DIR)) return [];
+function collectFilesRecursive(baseDir, routePrefix, allowedBaseDir = baseDir, relParts = []) {
+  if (!existsSync(baseDir)) return [];
   const entries = [];
-  for (const entry of readdirSync(ASSETS_DIR, { withFileTypes: true })) {
-    if (!entry.isFile() || entry.name.startsWith(".")) continue;
-    entries.push({
-      route: `/config/boards/assets/${entry.name}`,
-      filePath: path.join(ASSETS_DIR, entry.name),
-      allowedBaseDir: ASSETS_DIR,
-    });
+  for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const abs = path.join(baseDir, entry.name);
+    const nextParts = [...relParts, entry.name];
+    if (entry.isDirectory()) {
+      entries.push(...collectFilesRecursive(abs, routePrefix, allowedBaseDir, nextParts));
+    } else if (entry.isFile()) {
+      entries.push({
+        route: `${routePrefix}/${nextParts.join("/")}`,
+        filePath: abs,
+        allowedBaseDir,
+      });
+    }
   }
   return entries;
 }
@@ -99,6 +106,10 @@ export default defineAddon({
   category: "boardgame",
   boards: loadBoardDefinitions(),
   cameraModels: loadCameraModels(),
+  bootModules: [
+    "/extensions/nemesis/runtime-xeno-hud.js",
+    "/extensions/nemesis/xeno-ai-controls.js",
+  ],
   dashboardModule: "/extensions/nemesis/addon-client.js",
   outputModule: "/extensions/nemesis/output.js",
   outputAudioModule: "/extensions/nemesis/output-audio.js",
@@ -107,7 +118,11 @@ export default defineAddon({
   ],
 
   init(hostApi) {
-    hostApi.registerAssetMap?.(collectBoardAssetEntries());
+    hostApi.registerAssetMap?.([
+      ...collectFilesRecursive(ASSETS_DIR, "/config/boards/assets"),
+      ...collectFilesRecursive(RESOURCES_DIR, "/resources"),
+    ]);
+    hostApi.registerBoardFieldNormalizer?.("xenoAi", (value, boardId) => normalizeXenoAiConfig(value, boardId));
 
     if (!hostApi.aiProviders || !hostApi.credentialsStore) {
       return;
@@ -118,7 +133,7 @@ export default defineAddon({
       stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(rootDir, "config", "runtime-xeno-ai.json"),
       thoughtLogPath: process.env.TT_BEAMER_XENO_THOUGHT_LOG_PATH ?? path.join(rootDir, "logs", "xeno-ai-thoughts.jsonl"),
       lastScanImagePath: process.env.TT_BEAMER_XENO_LAST_SCAN_PATH ?? path.join(rootDir, "logs", "xeno-ai-last-scan.jpg"),
-      referenceImagePath: path.join(rootDir, "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg"),
+      referenceImagePath: path.join(RESOURCES_DIR, "xeno-ai", "reference", "nemesis-pieces-overhead.jpg"),
       providers: hostApi.aiProviders,
       voiceService: hostApi.voiceService ?? null,
       getSpeechLanguage: hostApi.getSpeechLanguage ?? (() => "en"),

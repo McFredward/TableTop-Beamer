@@ -3,7 +3,7 @@
 // adapted to be playable from Round 1 with configurable Event Phase & Card Choice modes.
 // Pure ES module shared by server.mjs, runtime UI, and automated unit tests.
 
-import { boardPointAtProjection } from "./projection-objects.js";
+import { boardPointAtProjection } from "../../../../src/app/lib/domain/projection-objects.js";
 import {
   INTRUDER_ACTION_CARDS,
   INTRUDER_ACTION_CARD_BACK,
