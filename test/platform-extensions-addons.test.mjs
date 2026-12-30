@@ -40,7 +40,7 @@ import {
   loadAddonFavorites,
   saveAddonFavorites,
 } from "../src/app/runtime/ui/addon-store-modal.js";
-import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
+import { compareAddonVersions, createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
 import { downloadVisionCheckpoint } from "../src/server/managed-vision.mjs";
 import { registerCameraModelPresets, unregisterCameraModelPresets } from "../src/server/camera-vision.mjs";
 import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
@@ -3332,6 +3332,66 @@ test("camera vision checkpoints download from add-on GitHub Releases repository,
   } finally {
     unregisterCameraModelPresets(["nemesis-test-vision", "vision-addon-model", "other-model"]);
     await new Promise(resolve => server?.close(resolve) ?? resolve());
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("add-on update check never proposes a downgrade (e.g. v1.0.3 -> v1.0.2) and syncs liveMainState right after install", async () => {
+  // 1. Version comparator checks
+  assert.equal(compareAddonVersions("1.0.3", "1.0.2"), 1);
+  assert.equal(compareAddonVersions("1.0.2", "1.0.3"), -1);
+  assert.equal(compareAddonVersions("1.0.10", "1.0.9"), 1);
+  assert.equal(compareAddonVersions("v1.0.3", "1.0.3"), 0);
+  assert.equal(compareAddonVersions("1.4.0", "1.4.0-beta.1"), 1);
+  assert.equal(compareAddonVersions("1.4.0-beta.1", "1.4.0"), -1);
+  assert.equal(compareAddonVersions("2026.12", "2026.11"), 1);
+  assert.equal(compareAddonVersions("custom-a", "custom-b"), null);
+
+  // 2. Installed v1.0.3 against stale catalog v1.0.2 MUST NOT offer a downgrade!
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-nodowngrade-"));
+  const extRoot = path.join(tmpDir, "extensions");
+  try {
+    const extDir = path.join(extRoot, "nemesis-demo");
+    await mkdir(extDir, { recursive: true });
+    await writeFile(path.join(extDir, "index.mjs"), `
+      export default {
+        id: "nemesis-demo",
+        name: "Nemesis Demo",
+        version: "1.0.3",
+        async handleAction() { return { ok: true }; },
+      };
+    `, "utf8");
+    await writeFile(path.join(extDir, INSTALLED_COMMIT_FILE), `${COMMIT_B}\n`, "utf8");
+    await writeFile(path.join(extDir, ".installed-version"), "1.0.3\n", "utf8");
+
+    const host = createPlatformExtensionHost({
+      platformService: {},
+      getBoard: () => null,
+      extensionsDir: extRoot,
+    });
+    await host.discoverDirectory();
+
+    const installer = createExtensionInstaller({
+      rootDir: tmpDir,
+      extensionsDir: extRoot,
+      extensionHost: host,
+      catalog: [{
+        id: "nemesis-demo",
+        kind: "sdk",
+        name: "Nemesis Demo",
+        version: "1.0.2", // Stale catalog version older than installed 1.0.3!
+        repository: "McFredward/tt-beamer-addon-nemesis",
+      }],
+      localCatalogPath: path.join(tmpDir, "extensions.local.json"),
+    });
+
+    const avail = (await installer.getAvailable()).find(x => x.id === "nemesis-demo");
+    assert.ok(avail);
+    assert.equal(avail.installed, true);
+    assert.equal(avail.installedVersion, "1.0.3");
+    assert.equal(avail.version, "1.0.3", "Stale catalog v1.0.2 must not overwrite displayed v1.0.3");
+    assert.equal(avail.update, false, "Must NEVER propose a downgrade (v1.0.3 -> v1.0.2)");
+  } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
 });

@@ -44,6 +44,57 @@ import {
 
 export const INSTALLED_COMMIT_FILE = ".installed-commit";
 export const INSTALLED_VERSION_FILE = ".installed-version";
+
+const SEMVER_LIKE_RE = /^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i;
+
+/**
+ * Compare two add-on version strings (e.g. "1.0.3" vs "1.0.2", "2026.12" vs "2026.11",
+ * "1.4.0" vs "1.4.0-beta.1"). Returns:
+ *   - 1  if a > b
+ *   - -1 if a < b
+ *   - 0  if equal
+ *   - null if either string is non-numeric (caller decides policy)
+ */
+export function compareAddonVersions(rawA, rawB) {
+  const a = normalizeAddonVersion(rawA);
+  const b = normalizeAddonVersion(rawB);
+  if (!a || !b) return null;
+  if (a === b) return 0;
+  const ma = SEMVER_LIKE_RE.exec(a);
+  const mb = SEMVER_LIKE_RE.exec(b);
+  if (!ma || !mb) return null;
+  const pa = ma[1].split(".").map(Number);
+  const pb = mb[1].split(".").map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const na = pa[i] ?? 0;
+    const nb = pb[i] ?? 0;
+    if (na !== nb) return na > nb ? 1 : -1;
+  }
+  const preA = ma[2] || "";
+  const preB = mb[2] || "";
+  if (preA === preB) return 0;
+  // Stable release is newer than any pre-release of the same core version
+  if (!preA) return 1;
+  if (!preB) return -1;
+  const segA = preA.split(".");
+  const segB = preB.split(".");
+  const preLen = Math.max(segA.length, segB.length);
+  for (let i = 0; i < preLen; i += 1) {
+    const sa = segA[i];
+    const sb = segB[i];
+    if (sa === undefined) return -1;
+    if (sb === undefined) return 1;
+    if (sa === sb) continue;
+    const numA = /^\d+$/.test(sa) ? Number(sa) : null;
+    const numB = /^\d+$/.test(sb) ? Number(sb) : null;
+    if (numA !== null && numB !== null) return numA > numB ? 1 : -1;
+    if (numA !== null) return -1;
+    if (numB !== null) return 1;
+    return sa.localeCompare(sb) > 0 ? 1 : -1;
+  }
+  return 0;
+}
 export const LOCAL_SOURCE_FILE = ".local-source.json";
 export const MODELS_STATE_FILE = ".ttb-models-state.json";
 const MAX_ARCHIVE_BYTES = 500 * 1024 * 1024;
@@ -820,12 +871,16 @@ export function createExtensionInstaller({
   let inFlightUpdateCheck = null;
   let customAddProgress = null;
 
-  function isUpdateAvailable({ installed, managed, installedVersion, targetVersion, installedCommit, targetCommit }) {
+  function isUpdateAvailable({ installed, managed, installedVersion, targetVersion, installedCommit, targetCommit, fromLiveMain = false }) {
     if (!installed || !managed) return false;
-    // Primary rule: updates are recognized strictly when the add-on's declared `version` changes.
-    // Commits on `main` without a version bump (e.g. README/CI edits) do NOT trigger updates.
+    // Primary rule: updates are recognized strictly when the add-on's declared `version` advances.
+    // Commits on `main` without a version bump (e.g. README/CI edits) do NOT trigger updates,
+    // and older/stale versions (e.g. static catalog fallback) NEVER propose a downgrade!
     if (installedVersion && targetVersion) {
-      return installedVersion !== targetVersion;
+      if (installedVersion === targetVersion) return false;
+      const cmp = compareAddonVersions(targetVersion, installedVersion);
+      if (cmp !== null) return cmp > 0;
+      return Boolean(fromLiveMain);
     }
     return Boolean(targetCommit && installedCommit && installedCommit !== targetCommit);
   }
@@ -1335,7 +1390,7 @@ export function createExtensionInstaller({
       const managed = Boolean(installedCommit || localSourceState?.copiedFromLocal);
       const live = liveMainState.get(entry.id) || null;
       const effectiveCommit = live?.commit || entry.commit || "";
-      const version = normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || installedVersion || "";
+      const rawTargetVersion = normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || "";
       const tracksMain = Boolean(
         (entry.repository || entry.localPath)
         && (!entry.ref || entry.ref === DEFAULT_TRACKED_BRANCH),
@@ -1345,11 +1400,15 @@ export function createExtensionInstaller({
           installed,
           managed,
           installedVersion,
-          targetVersion: normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || "",
+          targetVersion: rawTargetVersion,
           installedCommit,
           targetCommit: effectiveCommit,
+          fromLiveMain: Boolean(live?.version),
         })
         : false;
+      const version = (installedVersion && rawTargetVersion && compareAddonVersions(rawTargetVersion, installedVersion) === -1)
+        ? installedVersion
+        : (rawTargetVersion || installedVersion || "");
       const progress = installProgressById.get(entry.id) || null;
       const localBoardImageSrc = liveExt?.previewImage
         || liveExt?.board?.imageSrc
@@ -1480,6 +1539,7 @@ export function createExtensionInstaller({
 
     // Resolve latest `main` commit if catalog entry tracks `main` dynamically (no static commit)
     // or if `liveMainState` already discovered a newer version on `main`.
+    const hasPinnedEntryCommit = Boolean(entry.commit);
     let effectiveEntry = entry;
     const live = liveMainState.get(entry.id) || null;
     if (live?.commit && (!entry.commit || (live.version && live.version !== entry.version))) {
@@ -1500,6 +1560,11 @@ export function createExtensionInstaller({
       if (!resolvedMain?.commit) {
         throw Object.assign(new Error(`Could not resolve '${DEFAULT_TRACKED_BRANCH}' branch for '${entry.repository}'.`), { statusCode: 404 });
       }
+      liveMainState.set(entry.id, {
+        ...(liveMainState.get(entry.id) || {}),
+        ...resolvedMain,
+        checkedAt: Date.now(),
+      });
       effectiveEntry = {
         ...entry,
         commit: resolvedMain.commit,
@@ -1634,6 +1699,14 @@ export function createExtensionInstaller({
           }
         }
         restartNeeded.delete(entry.id);
+        if ((!hasPinnedEntryCommit || liveMainState.has(entry.id)) && (!entry.ref || entry.ref === DEFAULT_TRACKED_BRANCH)) {
+          liveMainState.set(entry.id, {
+            ...(liveMainState.get(entry.id) || {}),
+            commit: entry.commit,
+            version: pkgState.version,
+            checkedAt: Date.now(),
+          });
+        }
         return {
           id: entry.id,
           kind: "board-package",
@@ -1704,6 +1777,14 @@ export function createExtensionInstaller({
             await writeFile(path.join(destDir, INSTALLED_VERSION_FILE), `${runtimeVersion}\n`, "utf8");
           }
           restartNeeded.delete(entry.id);
+          if ((!hasPinnedEntryCommit || liveMainState.has(entry.id)) && (!entry.ref || entry.ref === DEFAULT_TRACKED_BRANCH)) {
+            liveMainState.set(entry.id, {
+              ...(liveMainState.get(entry.id) || {}),
+              commit: entry.commit,
+              version: runtimeVersion,
+              checkedAt: Date.now(),
+            });
+          }
           return {
             id: entry.id,
             kind: "sdk",
@@ -1745,6 +1826,14 @@ export function createExtensionInstaller({
         }
       }
       restartNeeded.add(entry.id);
+      if ((!hasPinnedEntryCommit || liveMainState.has(entry.id)) && (!entry.ref || entry.ref === DEFAULT_TRACKED_BRANCH)) {
+        liveMainState.set(entry.id, {
+          ...(liveMainState.get(entry.id) || {}),
+          commit: entry.commit,
+          version: sdkVersion,
+          checkedAt: Date.now(),
+        });
+      }
       return {
         id: entry.id,
         kind: "sdk",
@@ -2376,6 +2465,7 @@ export function createExtensionInstaller({
       targetVersion: nextVersion,
       installedCommit,
       targetCommit: nextCommit,
+      fromLiveMain: Boolean(live?.version),
     });
     return {
       id,
