@@ -120,10 +120,15 @@ let platformLiveCameraFps = 10;
 function isLiveTrackCameraBoard(boardId) {
   const bId = normalizeNonEmptyString(boardId);
   if (!bId) return false;
-  if (bId === "wargame") return true;
   const board = readConfiguredBoard(bId);
   const plat = board?.platform;
-  return Boolean(plat && (plat.boardType === "freeform" || plat.boardType === "table" || plat.cameraMode === "live-track"));
+  return Boolean(plat && (
+    plat.gameCategory === "wargame"
+    || plat.gameCategory === "rpg"
+    || plat.boardType === "freeform"
+    || plat.boardType === "table"
+    || plat.cameraMode === "live-track"
+  ));
 }
 function isAddonLiveCameraBoard(board) {
   const addonCam = board?.platform?.addon?.board?.camera;
@@ -676,11 +681,8 @@ const BOARD_PACKAGE_IMAGE_FIELDS = {
   boardImagePath: "imageSrc",
   calibrationImagePath: "calibrationImageSrc",
 };
-const WARGAME_MODE_BOARD_ID = "wargame";
-const BUILTIN_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
-const NON_EXPORTABLE_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
 function isBuiltinBoardId(boardId) {
-  return BUILTIN_BOARD_IDS.has(boardId) || builtinAddons.hasBoard(boardId) || Boolean(platformExtensionHost?.hasBuiltinBoard?.(boardId));
+  return builtinAddons.hasBoard(boardId) || Boolean(platformExtensionHost?.hasBuiltinBoard?.(boardId));
 }
 const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
   ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
@@ -4724,6 +4726,7 @@ function mergeAddonMetadataIntoStoredBoard(board) {
   if (!extBoard && !isBuiltinPkg) return board;
   const nextMeta = {
     ...(board.metadata ?? {}),
+    ...(board.metadata?.name === "Wargame" && extBoard?.metadata?.name ? { name: extBoard.metadata.name } : {}),
     ...(isBuiltinPkg || extBoard?.metadata?.builtin ? { builtin: true } : {}),
     ...(extBoard?.metadata?.addonId ? { addonId: extBoard.metadata.addonId } : {}),
     ...(extBoard?.metadata?.builtinAddonId ? { builtinAddonId: extBoard.metadata.builtinAddonId } : {}),
@@ -4811,92 +4814,6 @@ async function loadCanonicalBoardsFromStorage() {
   return catalogBoards;
 }
 
-async function ensureBuiltinWargameBoard() {
-  try {
-    await mkdir(BOARD_STORAGE_DIR, { recursive: true });
-    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
-    await mkdir(BATTLEMAPS_DIR, { recursive: true });
-    const jsonPath = path.join(BOARD_STORAGE_DIR, `${WARGAME_MODE_BOARD_ID}.json`);
-    if (await pathExists(jsonPath)) {
-      // Upgrade display label cleanly from legacy "Wargame" to "Wargame / RPG" without touching calibration!
-      try {
-        const existing = JSON.parse(await readFile(jsonPath, "utf8"));
-        const inner = existing?.board ?? existing;
-        if (inner?.metadata?.name === "Wargame") {
-          inner.metadata.name = "Wargame / RPG";
-          await writeFile(jsonPath, `${JSON.stringify(existing, null, 2)}\n`, "utf8");
-        }
-      } catch { /* best-effort */ }
-      return;
-    }
-    const w = 1760;
-    const h = 1200;
-    const svgName = `${WARGAME_MODE_BOARD_ID}-surface.svg`;
-    const svgPath = path.join(BOARD_ASSETS_DIR, svgName);
-    if (!(await pathExists(svgPath))) {
-      const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#000000"/></svg>\n`;
-      await writeFile(svgPath, svgContent, "utf8");
-    }
-    const board = {
-      schema: BOARD_DEFINITION_SCHEMA,
-      boardId: WARGAME_MODE_BOARD_ID,
-      metadata: {
-        name: "Wargame / RPG",
-        imageSrc: `/config/boards/assets/${svgName}`,
-        imageWidth: w,
-        imageHeight: h,
-        source: "builtin-wargame",
-        builtin: true,
-        exportable: false,
-      },
-      roomCatalog: [],
-      roomClusters: [],
-      platform: {
-        schema: "tt-beamer.platform.v1",
-        gameCategory: "wargame",
-        features: {
-          physicalScale: true,
-          measuringTools: true,
-          layers: false,
-          terrainOcclusion3d: false,
-          tableHud: false,
-        },
-        physicalSize: { width: 44, height: 30, unit: "in" },
-        surface: {
-          backgroundMode: "camera-snapshot",
-          matContrast: "dark",
-          dashboardViewMode: "live-camera",
-          liveCameraFps: 10,
-          gridOverlay: {
-            enabled: false,
-            kind: "square",
-            spacing: 1,
-            unit: "in",
-            opacity: 0.28,
-            color: "#94a3b8",
-            offsetX: 0,
-            offsetY: 0,
-            showOnProjector: true,
-            showOnDashboard: true,
-          },
-          tableShape: { fitMode: "table-shape", detectedKind: "unknown", contour: null },
-        },
-      },
-      insideFx: { animations: [] },
-      outsideFx: { enabled: false, animations: [] },
-      roomFx: { animations: [] },
-    };
-    const envelope = {
-      schema: BOARD_IMPORT_SCHEMA,
-      importedAt: new Date().toISOString(),
-      board,
-    };
-    await writeFile(jsonPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
-  } catch (err) {
-    console.warn("[wargame-mode] Could not initialize built-in Wargame mode:", err?.message || err);
-  }
-}
-
 function enrichAddonBoardWithPlatformState(board) {
   if (!board || typeof board !== "object" || !board.boardId) return board;
   const savedCfg = platformService?.getConfigOverride?.(board.boardId) ?? null;
@@ -4921,10 +4838,9 @@ function enrichAddonBoardWithPlatformState(board) {
   };
 }
 
-// Phase 16: all boards are catalog entries in config/boards/.
-// The built-in Wargame mode is always ensured so it sits directly in the board dropdown.
+// All built-in and community boards come from builtin-addons/, extensions/, and user config/boards/.
 async function loadBoardCatalog() {
-  await ensureBuiltinWargameBoard();
+  await builtinAddons.ensureDiscovered();
   await platformExtensionHost.ensureDiscovered?.();
   const storedBoards = await loadCanonicalBoardsFromStorage();
   const storedIds = new Set(storedBoards.map(b => b.boardId));
@@ -4933,8 +4849,9 @@ async function loadBoardCatalog() {
     .map(enrichAddonBoardWithPlatformState);
   const boards = [
     ...storedBoards.sort((a, b) => {
-      if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
-      if (b.boardId === WARGAME_MODE_BOARD_ID) return -1;
+      const aWargame = a.platform?.gameCategory === "wargame" ? 1 : 0;
+      const bWargame = b.platform?.gameCategory === "wargame" ? 1 : 0;
+      if (aWargame !== bWargame) return aWargame - bWargame;
       return a.boardId.localeCompare(b.boardId);
     }),
     ...addonBoards.sort((a, b) => a.boardId.localeCompare(b.boardId)),
@@ -4944,7 +4861,7 @@ async function loadBoardCatalog() {
       const dims = await _resolveBoardImageDimensions(board.metadata.imageSrc);
       const rt = toRuntimeBoard(board, dims);
       if (isBuiltinBoardId(board.boardId)) rt.builtin = true;
-      if (NON_EXPORTABLE_BOARD_IDS.has(board.boardId) || board.metadata?.exportable === false) rt.exportable = false;
+      if (board.metadata?.exportable === false) rt.exportable = false;
       return rt;
     }),
   );
@@ -7610,7 +7527,7 @@ const server = createServer(async (req, res) => {
       await builtinAddons.ensureDiscovered();
       await platformExtensionHost.ensureDiscovered?.();
       const extExportBoard = platformExtensionHost.getExtensionBoard?.(safeFileName) ?? null;
-      if (NON_EXPORTABLE_BOARD_IDS.has(safeFileName) || extExportBoard?.metadata?.exportable === false) {
+      if (extExportBoard?.metadata?.exportable === false) {
         sendJson(res, 403, { ok: false, error: "This built-in mode cannot be exported as a board package." });
         return;
       }

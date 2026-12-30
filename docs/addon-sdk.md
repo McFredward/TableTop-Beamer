@@ -128,7 +128,7 @@ extensions/
 
 ---
 
-## 3. Server SDK (`src/server/addon-sdk.mjs` — v1.2.0)
+## 3. Server SDK (`src/server/addon-sdk.mjs` — v1.3.0)
 
 ```js
 import path from "node:path";
@@ -207,6 +207,8 @@ export default defineAddon({
 | --- | --- |
 | `hostApi.storage` (`createAddonStorage`) | Atomic, traversal-safe persistence inside `extensions/<id>-data/` (preserved across updates & uninstalls): `readJson(name, fallback)`, `writeJson(name, data)`, `readFile(name)`, `writeFile(name, buf)`, `deleteFile(name)`, `exists(name)`, `listFiles(subDir)`, `resolvePath(name)` |
 | `hostApi.board(boardId)` | Full board state/overlay context (`getBoard`, `getSnapshot`, `getBoardState`, `patchBoardState`, `setHighlights`, `spawnStamp`, `clearStamps`, `setLayerPreset`, `setObjectState`, `getOcclusionMasks`, `getTrackedMarkers`, `checkLineOfSight`) usable from `init()` and `handleRequest()` (not only `handleAction()`) |
+| `hostApi.vision.getObjects(modelId)` | Reads latest detected objects from TableTop Beamer's local camera vision daemon for a registered `cameraModels` entry |
+| `hostApi.registerApiRoute(prefix, handler)` / `hostApi.registerLifecycleHooks(hooks)` / `hostApi.registerAssetMap(entries)` | Advanced hooks used by built-in and full-engine add-ons to expose custom `/api/...` routes, board/track/overlay lifecycle hooks, and fallback board/resource asset files |
 | `hostApi.ai.prompt(opts)` | Shared 6-provider LLM / Vision call (Google Antigravity, Claude Code, Codex, Anthropic, OpenAI, Gemini) |
 | `hostApi.speak(opts)` | Synthesize narration via TableTop Beamer's TTS engine |
 | `hostApi.getModelPath(modelId)` | Absolute path to a GitHub-Release-downloaded model file in `extensions/<id>-data/` |
@@ -242,11 +244,14 @@ Declare a single `board: { ... }` or multiple boards via `boards: [ { id: "my-ga
 | `hideXenoAiPanel` | `true` | Hides Nemesis AI Intruder panel |
 | `hideCameraEffectsSwitch` | `true` | Hides Nemesis piece-recognition switch |
 | `showPlatformFeatures` | `false` | Set `true` to enable TableTop Beamer's modular tabletop tools (`physicalScale`, `measuringTools`, `layers`, `tableHud`) on this add-on board |
+| `editable` | `false` | Set `true` (with optional `rawBoard`) so users can edit rooms, animations, and settings in-place; user edits persist as a local override in `config/boards/<id>.json` without modifying the add-on |
 | `projectionManagedByAddon` | `false` | Signals that `/ssr` output is driven by `outputModule` |
+
+Built-in boards shipped with TableTop Beamer live under `builtin-addons/` using the exact same Board Package (`builtin-addons/frostpunk/`) and SDK (`builtin-addons/nemesis/`, `builtin-addons/wargame/`) contracts and pass `node scripts/validate-addon.mjs`.
 
 ---
 
-## 4. Client SDK (`src/app/lib/addon-sdk.js` — v1.2.0)
+## 4. Client SDK (`src/app/lib/addon-sdk.js` — v1.3.0)
 
 Your `dashboardModule` exports `async function mount(sdk)` and returns a cleanup function (or uses `sdk.onCleanup(...)`).
 

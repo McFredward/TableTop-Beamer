@@ -2857,3 +2857,52 @@ test("Phase 2 builtin-addons/nemesis: validates as standalone multi-board SDK ad
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("Phase 3 builtin-addons/wargame: validates as standalone SDK add-on, exposes editable Wargame/RPG board with modular dock flags, and resolves surface asset", async () => {
+  const wargameDir = path.join(process.cwd(), "builtin-addons", "wargame");
+  const validation = await validateAddonDirectory(wargameDir);
+  assert.equal(validation.ok, true, `builtin-addons/wargame validation failed: ${validation.errors.join("; ")}`);
+  assert.equal(validation.kind, "sdk");
+  assert.equal(validation.id, "wargame");
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-builtin-phase3-"));
+  try {
+    const host = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => ({ boardId: "wargame" }) },
+      extensionsDir: path.join(tmp, "extensions"),
+      builtinAddonsDir: path.join(process.cwd(), "builtin-addons"),
+      hostHelpers: { rootDir: tmp },
+    });
+    const loaded = await host.discoverDirectory();
+    assert.ok(loaded.includes("wargame"), "builtin-addons/wargame must be auto-discovered");
+    assert.ok(loaded.includes("nemesis"), "builtin-addons/nemesis must also be auto-discovered");
+    await host.ensureDiscovered();
+
+    assert.equal(host.hasBuiltinBoard("wargame"), true);
+    const wgBoard = host.getExtensionBoard("wargame");
+    assert.ok(wgBoard);
+    assert.equal(wgBoard.boardId, "wargame");
+    assert.equal(wgBoard.metadata.name, "Wargame / RPG");
+    assert.equal(wgBoard.metadata.builtin, true);
+    assert.equal(wgBoard.metadata.exportable, false);
+    assert.equal(wgBoard.platform?.gameCategory, "wargame");
+    assert.equal(wgBoard.platform?.addon?.board?.editable, true);
+    assert.equal(wgBoard.platform?.addon?.board?.calibrationMode, "table");
+    assert.equal(wgBoard.platform?.addon?.board?.hideWargameDock, false);
+    assert.equal(wgBoard.platform?.addon?.board?.showPlatformFeatures, true);
+    assert.equal(wgBoard.platform?.addon?.board?.hideClassicBoardPanels, true);
+    assert.equal(wgBoard.platform?.addon?.board?.camera?.mode, "live");
+    assert.deepEqual(wgBoard.platform?.addon?.board?.disabledSettingsTabs, ["rooms", "areas", "objects"]);
+
+    // Surface SVG resolves via add-on asset map
+    assert.ok(host.resolveAddonAsset("/config/boards/assets/wargame-surface.svg"));
+
+    // Dashboard module serves cleanly
+    const res = createFakeRes();
+    await host.handleRequest(createFakeReq({ url: "/extensions/wargame/addon-client.js" }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(await host.unregister("wargame"), false, "Built-in Wargame add-on cannot be unregistered");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

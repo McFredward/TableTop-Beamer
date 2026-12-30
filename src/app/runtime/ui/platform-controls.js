@@ -1445,26 +1445,30 @@ function renderMobileStageChrome() {
   }
   chrome.hidden = mobileFullscreenStage;
   if (!mobileFullscreenStage) {
-    chrome.replaceChildren();
-    const sizeBtn = document.createElement("button");
-    sizeBtn.id = "platform-stage-size-btn";
-    sizeBtn.type = "button";
-    sizeBtn.className = mobileStageSize === "tall" ? "platform-stage-pill is-active" : "platform-stage-pill";
-    sizeBtn.textContent = mobileStageSize === "tall" ? "Compact" : "Larger";
-    sizeBtn.title = mobileStageSize === "tall" ? "Return board to compact height" : "Make board larger on mobile";
-    sizeBtn.addEventListener("click", () => setMobileStageSize(mobileStageSize === "tall" ? "normal" : "tall"));
+    const chromeKey = `${mobileStageSize}|${isModularBoard ? 1 : 0}`;
+    if (chrome.dataset.renderKey !== chromeKey || chrome.childElementCount === 0) {
+      chrome.dataset.renderKey = chromeKey;
+      chrome.replaceChildren();
+      const sizeBtn = document.createElement("button");
+      sizeBtn.id = "platform-stage-size-btn";
+      sizeBtn.type = "button";
+      sizeBtn.className = mobileStageSize === "tall" ? "platform-stage-pill is-active" : "platform-stage-pill";
+      sizeBtn.textContent = mobileStageSize === "tall" ? "Compact" : "Larger";
+      sizeBtn.title = mobileStageSize === "tall" ? "Return board to compact height" : "Make board larger on mobile";
+      sizeBtn.addEventListener("click", () => setMobileStageSize(mobileStageSize === "tall" ? "normal" : "tall"));
 
-    const fsBtn = document.createElement("button");
-    fsBtn.id = "platform-stage-fullscreen-btn";
-    fsBtn.type = "button";
-    fsBtn.className = "platform-stage-pill is-primary";
-    const ic = createToolIconSvg("expand", "platform-chip-icon");
-    if (ic) fsBtn.append(ic);
-    fsBtn.append(document.createTextNode("Fullscreen"));
-    fsBtn.title = isModularBoard ? "Expand board to fullscreen drawing mode" : "Expand board to fullscreen view (Esc to exit)";
-    fsBtn.addEventListener("click", () => setMobileFullscreenStage(true));
+      const fsBtn = document.createElement("button");
+      fsBtn.id = "platform-stage-fullscreen-btn";
+      fsBtn.type = "button";
+      fsBtn.className = "platform-stage-pill is-primary";
+      const ic = createToolIconSvg("expand", "platform-chip-icon");
+      if (ic) fsBtn.append(ic);
+      fsBtn.append(document.createTextNode("Fullscreen"));
+      fsBtn.title = isModularBoard ? "Expand board to fullscreen drawing mode" : "Expand board to fullscreen view (Esc to exit)";
+      fsBtn.addEventListener("click", () => setMobileFullscreenStage(true));
 
-    chrome.append(sizeBtn, fsBtn);
+      chrome.append(sizeBtn, fsBtn);
+    }
   }
 
   // 2. Fullscreen Mode Bars (ONLY rendered when fullscreen mode is active)
