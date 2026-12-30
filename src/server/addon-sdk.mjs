@@ -1,13 +1,136 @@
-// TableTop Beamer Server Add-on SDK (v1.0.0)
+// TableTop Beamer Server Add-on SDK (v1.1.0)
 // Official contract and helpers for community add-ons that integrate natively
 // as selectable Boards inside TableTop Beamer's unified Dashboard & Projection shell.
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-export const ADDON_SDK_VERSION = "1.0.0";
+export const ADDON_SDK_VERSION = "1.1.0";
 
 const EXTENSION_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const ADDON_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SAFE_RELEASE_TAG_RE = /^[A-Za-z0-9._+-]{1,120}$/;
+const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9._-]{1,160}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+export const GITHUB_RELEASE_ASSET_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\/download\/([^/\s?#]+)\/([^/\s?#]+)$/;
+
+/**
+ * Normalize an author-chosen add-on version string (e.g. "1.0.0", "2.1", "2026.12", "v1.3-beta.1").
+ * Returns the trimmed version string when valid, or "" otherwise.
+ */
+export function normalizeAddonVersion(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  const v = String(raw).trim();
+  return ADDON_VERSION_RE.test(v) ? v : "";
+}
+
+export function normalizeAddonModelFileName(raw) {
+  const cleaned = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleaned || cleaned.length > 200 || cleaned.includes("\0")) return "";
+  const parts = cleaned.split("/");
+  if (parts.some(p => !p || p === "." || p === ".." || /[\r\n]/.test(p))) return "";
+  return parts.join("/");
+}
+
+function slugifyModelId(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/\.[^.]+$/, "")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}
+
+/**
+ * Resolve a model's HTTPS GitHub Release download URL given a fallback repository.
+ */
+export function resolveAddonModelUrl(model, fallbackRepository = "") {
+  if (!model || typeof model !== "object") return "";
+  if (typeof model.url === "string" && model.url.trim()) {
+    return model.url.trim();
+  }
+  const repo = (typeof model.repository === "string" && model.repository.trim())
+    || (typeof fallbackRepository === "string" && fallbackRepository.trim())
+    || "";
+  const tag = typeof model.releaseTag === "string" ? model.releaseTag.trim() : "";
+  const asset = typeof model.asset === "string" ? model.asset.trim() : "";
+  if (REPO_RE.test(repo) && SAFE_RELEASE_TAG_RE.test(tag) && SAFE_ASSET_NAME_RE.test(asset)) {
+    return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
+  }
+  return "";
+}
+
+/**
+ * Normalize an add-on's declarative `models` list (GitHub Release weights/assets
+ * downloaded automatically into `extensions/<id>-data/` with SHA-256 verification).
+ */
+export function defineAddonModels(addonId, rawModels, { repository = "" } = {}) {
+  if (!Array.isArray(rawModels) || rawModels.length === 0) return [];
+  const defaultRepo = REPO_RE.test(String(repository || "").trim()) ? String(repository).trim() : "";
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.min(rawModels.length, 16); i += 1) {
+    const raw = rawModels[i];
+    if (!raw || typeof raw !== "object") continue;
+
+    let url = typeof raw.url === "string" ? raw.url.trim() : "";
+    let repo = typeof raw.repository === "string" && REPO_RE.test(raw.repository.trim())
+      ? raw.repository.trim()
+      : defaultRepo;
+    let releaseTag = typeof raw.releaseTag === "string" && SAFE_RELEASE_TAG_RE.test(raw.releaseTag.trim())
+      ? raw.releaseTag.trim()
+      : "";
+    let asset = typeof raw.asset === "string" && SAFE_ASSET_NAME_RE.test(raw.asset.trim())
+      ? raw.asset.trim()
+      : "";
+
+    if (url) {
+      const m = GITHUB_RELEASE_ASSET_URL_RE.exec(url);
+      if (m) {
+        if (!repo) repo = m[1];
+        if (!releaseTag) {
+          try { releaseTag = decodeURIComponent(m[2]); } catch { releaseTag = m[2]; }
+        }
+        if (!asset) {
+          try { asset = decodeURIComponent(m[3]); } catch { asset = m[3]; }
+        }
+      }
+    } else if (repo && releaseTag && asset) {
+      url = `https://github.com/${repo}/releases/download/${encodeURIComponent(releaseTag)}/${encodeURIComponent(asset)}`;
+    }
+
+    const fileName = normalizeAddonModelFileName(raw.fileName || asset || "");
+    if (!fileName) continue;
+    const baseId = typeof raw.id === "string" && EXTENSION_ID_RE.test(raw.id.trim().toLowerCase())
+      ? raw.id.trim().toLowerCase()
+      : (slugifyModelId(asset || fileName || raw.name) || `model-${i + 1}`);
+    if (seen.has(baseId)) continue;
+    seen.add(baseId);
+
+    const name = typeof raw.name === "string" && raw.name.trim()
+      ? raw.name.trim().slice(0, 80)
+      : (asset || baseId);
+    const sha256Raw = typeof raw.sha256 === "string" ? raw.sha256.trim().toLowerCase() : "";
+    const sha256 = SHA256_HEX_RE.test(sha256Raw) ? sha256Raw : "";
+    const sizeNum = Number(raw.sizeBytes);
+    const sizeBytes = Number.isFinite(sizeNum) && sizeNum > 0 ? Math.round(sizeNum) : null;
+
+    out.push({
+      id: baseId,
+      name,
+      ...(repo ? { repository: repo } : {}),
+      ...(releaseTag ? { releaseTag } : {}),
+      ...(asset ? { asset } : {}),
+      ...(url ? { url } : {}),
+      fileName,
+      ...(sha256 ? { sha256 } : {}),
+      ...(sizeBytes ? { sizeBytes } : {}),
+      required: raw.required !== false,
+    });
+  }
+  return out;
+}
 const ALLOWED_SETTINGS_TABS = new Set([
   "board",
   "rooms",
@@ -35,7 +158,16 @@ const MIME_BY_EXT = Object.freeze({
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".wasm": "application/wasm",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
   ".onnx": "application/octet-stream",
 });
 
@@ -49,6 +181,74 @@ export function normalizeAddonRoutePath(addonId, rawPath) {
   if (!trimmed.startsWith(prefix)) return null;
   if (/[\s\0\\]/.test(trimmed) || trimmed.includes("..")) return null;
   return trimmed;
+}
+
+function normalizeAddonBoardRooms(rawRooms) {
+  if (!Array.isArray(rawRooms) || rawRooms.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.min(rawRooms.length, 500); i += 1) {
+    const r = rawRooms[i];
+    if (!r || typeof r !== "object") continue;
+    const rid = String(r.id || "").trim().slice(0, 80);
+    if (!rid || seen.has(rid)) continue;
+    const name = String(r.name || r.label || rid).trim().slice(0, 120);
+    let polygon;
+    if (Array.isArray(r.polygon) && r.polygon.length >= 3) {
+      const pts = r.polygon
+        .map(pt => (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))
+          ? [Number(pt[0]), Number(pt[1])]
+          : null))
+        .filter(Boolean);
+      if (pts.length >= 3) polygon = pts;
+    }
+    const x = Number.isFinite(Number(r.x)) ? Number(r.x) : undefined;
+    const y = Number.isFinite(Number(r.y)) ? Number(r.y) : undefined;
+    if (!polygon && (x === undefined || y === undefined)) continue;
+    seen.add(rid);
+    const radius = Number.isFinite(Number(r.radius)) && Number(r.radius) > 0 ? Number(r.radius) : undefined;
+    out.push({
+      id: rid,
+      name,
+      ...(polygon ? { polygon } : {}),
+      ...(x !== undefined ? { x } : {}),
+      ...(y !== undefined ? { y } : {}),
+      ...(radius !== undefined ? { radius } : {}),
+      ...(r.meta && typeof r.meta === "object" ? { meta: r.meta } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeAddonBoardClusters(rawClusters, roomIdsSet) {
+  if (!Array.isArray(rawClusters) || rawClusters.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.min(rawClusters.length, 100); i += 1) {
+    const c = rawClusters[i];
+    if (!c || typeof c !== "object") continue;
+    const cid = String(c.clusterId || c.id || "").trim().slice(0, 80);
+    if (!cid || seen.has(cid)) continue;
+    const roomIds = (Array.isArray(c.roomIds) ? c.roomIds : [])
+      .map(v => String(v || "").trim())
+      .filter(v => v && roomIdsSet.has(v));
+    if (!roomIds.length) continue;
+    seen.add(cid);
+    out.push({
+      clusterId: cid,
+      name: String(c.name || cid).trim().slice(0, 80),
+      roomIds: [...new Set(roomIds)],
+    });
+  }
+  return out;
+}
+
+function normalizeAddonBoardImageSrc(addonId, rawSrc) {
+  if (typeof rawSrc !== "string") return "";
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("data:image/svg+xml;")) return trimmed;
+  return normalizeAddonRoutePath(addonId, trimmed) || "";
 }
 
 /**
@@ -68,13 +268,23 @@ export function defineAddonBoard(addonId, rawBoard) {
     ? rawBoard.name.trim().slice(0, 80)
     : id;
   const subtitle = typeof rawBoard.subtitle === "string" ? rawBoard.subtitle.trim().slice(0, 120) : "";
+  const explicitW = Number(rawBoard.imageWidth);
+  const explicitH = Number(rawBoard.imageHeight);
   const aspectW = Number(rawBoard.aspectRatio?.[0]);
   const aspectH = Number(rawBoard.aspectRatio?.[1]);
-  const imageWidth = Number.isFinite(aspectW) && aspectW > 0 ? Math.round(aspectW * 100) : 1600;
-  const imageHeight = Number.isFinite(aspectH) && aspectH > 0 ? Math.round(aspectH * 100) : 900;
+  const imageWidth = Number.isFinite(explicitW) && explicitW > 0
+    ? Math.round(explicitW)
+    : (Number.isFinite(aspectW) && aspectW > 0 ? Math.round(aspectW * 100) : 1600);
+  const imageHeight = Number.isFinite(explicitH) && explicitH > 0
+    ? Math.round(explicitH)
+    : (Number.isFinite(aspectH) && aspectH > 0 ? Math.round(aspectH * 100) : 900);
   const surfaceColor = typeof rawBoard.surfaceColor === "string" && /^#[0-9a-f]{6}$/i.test(rawBoard.surfaceColor.trim())
     ? rawBoard.surfaceColor.trim()
     : "#000000";
+  const imageSrc = normalizeAddonBoardImageSrc(addonId, rawBoard.imageSrc);
+  const rooms = normalizeAddonBoardRooms(rawBoard.rooms ?? rawBoard.roomCatalog);
+  const roomIdSet = new Set(rooms.map(r => r.id));
+  const clusters = normalizeAddonBoardClusters(rawBoard.clusters ?? rawBoard.roomClusters, roomIdSet);
 
   const disabledSettingsTabs = Array.isArray(rawBoard.disabledSettingsTabs)
     ? [...new Set(rawBoard.disabledSettingsTabs.map(t => String(t || "").trim().toLowerCase()).filter(t => ALLOWED_SETTINGS_TABS.has(t) && t !== "board" && t !== "addons"))]
@@ -107,6 +317,9 @@ export function defineAddonBoard(addonId, rawBoard) {
     imageWidth,
     imageHeight,
     surfaceColor,
+    ...(imageSrc ? { imageSrc } : {}),
+    ...(rooms.length ? { rooms } : {}),
+    ...(clusters.length ? { clusters } : {}),
     camera,
     calibrationMode,
     disabledSettingsTabs,
@@ -115,6 +328,7 @@ export function defineAddonBoard(addonId, rawBoard) {
     hideWargameDock: rawBoard.hideWargameDock !== false,
     hideXenoAiPanel: rawBoard.hideXenoAiPanel !== false,
     hideCameraEffectsSwitch: rawBoard.hideCameraEffectsSwitch !== false,
+    hideRoomLabels: rawBoard.hideRoomLabels === true,
     showPlatformFeatures: rawBoard.showPlatformFeatures === true,
     projectionManagedByAddon: rawBoard.projectionManagedByAddon === true,
   };
@@ -169,10 +383,13 @@ export function validateAddonManifest(raw) {
   }
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
   if (!EXTENSION_ID_RE.test(id)) {
-    errors.push("`id` must be lowercase alphanumeric + hyphens (1-64 chars), e.g. 'card-table'.");
+    errors.push("`id` must be lowercase alphanumeric + hyphens (1-64 chars), e.g. 'my-addon'.");
   }
   if (typeof raw.name !== "string" || !raw.name.trim()) {
     errors.push("`name` must be a non-empty string.");
+  }
+  if (!normalizeAddonVersion(raw.version)) {
+    errors.push("`version` must be a non-empty version string chosen by the add-on (e.g. '1.0.0', '2.1', '2026.12').");
   }
   if (typeof raw.handleAction !== "function") {
     errors.push("`handleAction(action, payload, ctx)` must be a function.");
@@ -204,6 +421,14 @@ export function validateAddonManifest(raw) {
       }
       if (raw.board.calibrationMode !== undefined && !ALLOWED_CALIBRATION_MODES.has(String(raw.board.calibrationMode).trim().toLowerCase())) {
         errors.push("`board.calibrationMode` must be 'table' or 'board'.");
+      }
+      if (raw.board.imageSrc !== undefined && raw.board.imageSrc !== null && raw.board.imageSrc !== "") {
+        if (!normalizeAddonBoardImageSrc(id, raw.board.imageSrc)) {
+          errors.push(`\`board.imageSrc\` must start with '/extensions/${id}/' (or 'data:image/svg+xml;').`);
+        }
+      }
+      if (raw.board.rooms !== undefined && !Array.isArray(raw.board.rooms)) {
+        errors.push("`board.rooms` must be an array of room/cell definitions.");
       }
     }
   }
@@ -240,6 +465,65 @@ export function validateAddonManifest(raw) {
     }
   }
 
+  if (raw.models !== undefined && raw.models !== null) {
+    if (!Array.isArray(raw.models)) {
+      errors.push("`models` must be an array of GitHub Release model descriptors.");
+    } else if (raw.models.length > 16) {
+      errors.push("`models` cannot declare more than 16 entries.");
+    } else {
+      const seenModelIds = new Set();
+      for (let i = 0; i < raw.models.length; i += 1) {
+        const m = raw.models[i];
+        const prefix = `models[${i}]`;
+        if (!m || typeof m !== "object") {
+          errors.push(`\`${prefix}\` must be an object.`);
+          continue;
+        }
+        if (m.id !== undefined) {
+          const mid = String(m.id || "").trim().toLowerCase();
+          if (!EXTENSION_ID_RE.test(mid)) {
+            errors.push(`\`${prefix}.id\` must be lowercase alphanumeric + hyphens.`);
+          } else if (seenModelIds.has(mid)) {
+            errors.push(`Duplicate model id '${mid}' in \`models\`.`);
+          } else {
+            seenModelIds.add(mid);
+          }
+        }
+        if (m.repository !== undefined && !REPO_RE.test(String(m.repository || "").trim())) {
+          errors.push(`\`${prefix}.repository\` must be in 'owner/repo' format.`);
+        }
+        const hasUrl = typeof m.url === "string" && m.url.trim().length > 0;
+        const hasReleasePair = Boolean(m.releaseTag || m.asset);
+        if (hasUrl) {
+          if (!GITHUB_RELEASE_ASSET_URL_RE.test(m.url.trim())) {
+            errors.push(`\`${prefix}.url\` must be a GitHub Release download URL ('https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>').`);
+          }
+        } else if (hasReleasePair) {
+          if (!SAFE_RELEASE_TAG_RE.test(String(m.releaseTag || "").trim())) {
+            errors.push(`\`${prefix}.releaseTag\` must be a valid GitHub Release tag (e.g. 'v1.0.0').`);
+          }
+          if (!SAFE_ASSET_NAME_RE.test(String(m.asset || "").trim())) {
+            errors.push(`\`${prefix}.asset\` must be a valid release asset filename (e.g. 'model.onnx').`);
+          }
+        } else {
+          errors.push(`\`${prefix}\` must specify either \`releaseTag\` + \`asset\` or a GitHub Release \`url\`.`);
+        }
+        if (m.fileName !== undefined && !normalizeAddonModelFileName(m.fileName)) {
+          errors.push(`\`${prefix}.fileName\` must be a safe relative path inside extensions/<id>-data/.`);
+        }
+        if (m.sha256 !== undefined && m.sha256 !== "" && !SHA256_HEX_RE.test(String(m.sha256).trim().toLowerCase())) {
+          errors.push(`\`${prefix}.sha256\` must be a 64-character lowercase hex SHA-256 digest.`);
+        }
+        if (m.sizeBytes !== undefined && m.sizeBytes !== null) {
+          const sz = Number(m.sizeBytes);
+          if (!Number.isFinite(sz) || sz <= 0) {
+            errors.push(`\`${prefix}.sizeBytes\` must be a positive number.`);
+          }
+        }
+      }
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -257,17 +541,21 @@ export function defineAddon(spec) {
     name: spec.name.trim(),
     legacySettingsModule: spec.settingsModule,
   });
+  const models = defineAddonModels(id, spec.models, {
+    repository: typeof spec.repository === "string" ? spec.repository : "",
+  });
   const outputModule = normalizeAddonRoutePath(id, spec.outputModule ?? spec.outputScript);
   return {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
     id,
     name: spec.name.trim().slice(0, 80),
-    version: String(spec.version || "1.0.0").slice(0, 24),
+    version: normalizeAddonVersion(spec.version),
     description: String(spec.description || "").slice(0, 280),
     category: String(spec.category || "game").slice(0, 32),
     actions: Array.isArray(spec.actions) ? spec.actions : [],
     board,
     settings,
+    models,
     dashboardModule: normalizeAddonRoutePath(id, spec.dashboardModule),
     settingsModule: settings?.board ?? normalizeAddonRoutePath(id, spec.settingsModule),
     outputModule,
@@ -292,12 +580,274 @@ export function getAddonDataDir(addonId, extensionsDir = path.join(process.cwd()
 }
 
 /**
+ * Resolve the absolute on-disk path for a declared model file inside `extensions/<id>-data/`.
+ * Rejects path traversal outside the add-on's data directory.
+ */
+export function resolveAddonModelPath(addonId, modelOrFileName, extensionsDir = path.join(process.cwd(), "extensions")) {
+  const dataDir = path.resolve(getAddonDataDir(addonId, extensionsDir));
+  const rawFile = typeof modelOrFileName === "string" ? modelOrFileName : modelOrFileName?.fileName;
+  const rel = normalizeAddonModelFileName(rawFile);
+  if (!rel) {
+    throw new Error(`Invalid model fileName '${rawFile || ""}'.`);
+  }
+  const resolved = path.resolve(dataDir, rel);
+  if (!resolved.startsWith(dataDir + path.sep)) {
+    throw new Error(`Model fileName escapes add-on data directory: '${rel}'.`);
+  }
+  return resolved;
+}
+
+/**
  * Strict loopback check for local-only add-on routes (hardware/camera/mic/CLI).
  */
 export function isLocalRequest(req) {
   if (req?.headers?.["x-forwarded-for"] || req?.headers?.["x-real-ip"]) return false;
   const addr = req?.socket?.remoteAddress || "";
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
+/**
+ * Safely read a raw HTTP request body with a hard byte cap (rejects with HTTP 413 on overflow).
+ */
+export async function readRawBody(req, { maxBytes = 10 * 1024 * 1024 } = {}) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw Object.assign(new Error(`Payload too large (max ${maxBytes} bytes).`), { statusCode: 413 });
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Safely read and parse a JSON HTTP request body with size limit (HTTP 400 on invalid JSON, 413 on overflow).
+ */
+export async function readJsonBody(req, { maxBytes = 1 * 1024 * 1024 } = {}) {
+  const raw = await readRawBody(req, { maxBytes });
+  const text = raw.toString("utf8").trim();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error("Invalid JSON request body."), { statusCode: 400 });
+  }
+}
+
+/**
+ * Write a UTF-8 JSON response with `Cache-Control: no-store`.
+ */
+export function sendJson(res, statusCode, data, extraHeaders = {}) {
+  const payload = Buffer.from(JSON.stringify(data), "utf8");
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": payload.length,
+    "Cache-Control": "no-store",
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+/**
+ * Create a sandboxed persistent storage helper scoped strictly to `extensions/<id>-data/`.
+ * All writes are atomic (`tmp -> rename`) and path traversal outside `-data/` is rejected.
+ */
+export function createAddonStorage(addonId, extensionsDir = path.join(process.cwd(), "extensions")) {
+  const dataDir = path.resolve(getAddonDataDir(addonId, extensionsDir));
+
+  function resolvePath(relPath) {
+    const raw = String(relPath || "").trim();
+    if (!raw || raw.startsWith("/") || raw.startsWith("\\") || /^[a-z]:/i.test(raw) || path.isAbsolute(raw)) {
+      throw Object.assign(new Error(`Invalid storage path '${relPath || ""}': must be a relative path.`), { statusCode: 400 });
+    }
+    const rel = normalizeAddonModelFileName(raw);
+    if (!rel) throw Object.assign(new Error(`Invalid storage path '${relPath || ""}'.`), { statusCode: 400 });
+    const abs = path.resolve(dataDir, rel);
+    if (!abs.startsWith(dataDir + path.sep)) {
+      throw Object.assign(new Error(`Storage path escapes add-on data directory: '${rel}'.`), { statusCode: 400 });
+    }
+    return abs;
+  }
+
+  async function writeFileSafe(relPath, content, { maxBytes = 25 * 1024 * 1024 } = {}) {
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ""), "utf8");
+    if (buf.length > maxBytes) {
+      throw Object.assign(new Error(`File exceeds maximum size (${maxBytes} bytes).`), { statusCode: 413 });
+    }
+    const target = resolvePath(relPath);
+    await mkdir(path.dirname(target), { recursive: true });
+    const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await writeFile(tmp, buf);
+    await rename(tmp, target);
+    return { path: target, bytes: buf.length };
+  }
+
+  async function readFileSafe(relPath) {
+    const target = resolvePath(relPath);
+    try {
+      return await readFile(target);
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  async function readJson(relPath, fallback = null) {
+    const buf = await readFileSafe(relPath);
+    if (!buf) return fallback;
+    try {
+      return JSON.parse(buf.toString("utf8").replace(/^\uFEFF/, ""));
+    } catch {
+      return fallback;
+    }
+  }
+
+  async function writeJson(relPath, data) {
+    return writeFileSafe(relPath, `${JSON.stringify(data, null, 2)}\n`);
+  }
+
+  async function deleteFile(relPath) {
+    const target = resolvePath(relPath);
+    try {
+      await unlink(target);
+      return true;
+    } catch (err) {
+      if (err?.code === "ENOENT") return false;
+      throw err;
+    }
+  }
+
+  async function exists(relPath) {
+    const target = resolvePath(relPath);
+    try {
+      const st = await stat(target);
+      return st.isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  async function listFiles(relDir = "") {
+    const dir = relDir ? resolvePath(relDir) : dataDir;
+    try {
+      const entries = await readdir(dir, { withFileTypes: true });
+      return entries.filter(e => e.isFile() && !e.name.startsWith(".")).map(e => e.name).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  return Object.freeze({
+    dataDir,
+    resolvePath,
+    readJson,
+    writeJson,
+    readFile: readFileSafe,
+    writeFile: writeFileSafe,
+    deleteFile,
+    exists,
+    listFiles,
+  });
+}
+
+/**
+ * Create a lightweight Server-Sent Events (SSE) hub for real-time Server -> Dashboard -> /ssr push.
+ */
+export function createSseHub({ heartbeatMs = 20_000, maxClients = 32 } = {}) {
+  const clients = new Set();
+  let heartbeatTimer = null;
+
+  function ensureHeartbeat() {
+    if (heartbeatTimer || clients.size === 0 || heartbeatMs <= 0) return;
+    heartbeatTimer = setInterval(() => {
+      for (const client of [...clients]) {
+        try {
+          client.write(": ping\n\n");
+        } catch {
+          clients.delete(client);
+        }
+      }
+      if (clients.size === 0 && heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    }, heartbeatMs);
+    heartbeatTimer.unref?.();
+  }
+
+  function formatEvent(event, data) {
+    const payload = typeof data === "string" ? data : JSON.stringify(data);
+    const lines = payload.split(/\r?\n/).map(line => `data: ${line}`).join("\n");
+    return event ? `event: ${event}\n${lines}\n\n` : `${lines}\n\n`;
+  }
+
+  function handleRequest(req, res, { initialEvent = "", initialData = undefined } = {}) {
+    if (clients.size >= maxClients) {
+      req.resume?.();
+      sendJson(res, 503, { error: "Too many active event stream clients." });
+      return true;
+    }
+    req.resume?.();
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(": connected\n\n");
+    if (initialData !== undefined) {
+      res.write(formatEvent(initialEvent, initialData));
+    }
+    clients.add(res);
+    ensureHeartbeat();
+    const cleanup = () => {
+      clients.delete(res);
+      if (clients.size === 0 && heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+    req.on?.("close", cleanup);
+    res.on?.("close", cleanup);
+    return true;
+  }
+
+  function broadcast(event, data) {
+    if (clients.size === 0) return 0;
+    const frame = formatEvent(event, data);
+    let sent = 0;
+    for (const client of [...clients]) {
+      try {
+        client.write(frame);
+        sent += 1;
+      } catch {
+        clients.delete(client);
+      }
+    }
+    return sent;
+  }
+
+  function closeAll() {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    for (const client of [...clients]) {
+      try { client.end(); } catch {}
+    }
+    clients.clear();
+  }
+
+  return Object.freeze({
+    handleRequest,
+    subscribe: handleRequest,
+    broadcast,
+    clientCount: () => clients.size,
+    closeAll,
+  });
 }
 
 /**
@@ -308,7 +858,7 @@ export function isLocalRequest(req) {
 export function createStaticAssetHandler({
   baseUrl,
   rootDir,
-  allowedExtensions = [".html", ".js", ".css", ".svg", ".png", ".jpg", ".webp", ".json"],
+  allowedExtensions = [".html", ".js", ".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".json", ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".wasm", ".woff2"],
   indexFile = null,
   cacheControl = "no-store",
 } = {}) {
@@ -379,7 +929,9 @@ export function buildVirtualAddonBoard(addonMeta) {
   const h = board.imageHeight || 900;
   const fill = board.surfaceColor || "#000000";
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="${fill}"/></svg>`;
-  const imageSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const imageSrc = board.imageSrc || `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const roomCatalog = Array.isArray(board.rooms) ? board.rooms : [];
+  const roomClusters = Array.isArray(board.clusters) ? board.clusters : [];
 
   return {
     schema: "tt-beamer.board.v2",
@@ -396,17 +948,21 @@ export function buildVirtualAddonBoard(addonMeta) {
       exportable: false,
       deletable: false,
     },
-    roomCatalog: [],
-    roomClusters: [],
+    roomCatalog,
+    roomClusters,
+    ...(roomCatalog.length > 0 ? {
+      playAreas: [{ id: "play-area-1", name: "Play Area 1", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]] }],
+      selectedPlayAreaId: "play-area-1",
+    } : {}),
     platform: {
       schema: "tt-beamer.platform.v1",
       gameCategory: "addon",
       features: {
-        physicalScale: false,
-        measuringTools: false,
-        layers: false,
-        terrainOcclusion3d: false,
-        tableHud: false,
+        physicalScale: board.showPlatformFeatures === true,
+        measuringTools: board.showPlatformFeatures === true,
+        layers: board.showPlatformFeatures === true,
+        terrainOcclusion3d: board.showPlatformFeatures === true,
+        tableHud: board.showPlatformFeatures === true,
       },
       ...(board.calibrationMode === "table" ? {
         surface: {

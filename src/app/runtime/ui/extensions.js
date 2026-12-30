@@ -7,6 +7,24 @@ const SSR_POLL_INTERVAL_MS = 1500;
 const REMOVE_ARM_TIMEOUT_MS = 4500;
 const DISMISSED_ADDON_UPDATE_KEY = "ttb-dismissed-addon-updates";
 
+function formatAddonVersion(raw) {
+  const v = typeof raw === "string" ? raw.trim() : "";
+  if (!v) return "";
+  if (/^[vV]/.test(v)) return v;
+  return /^\d/.test(v) ? `v${v}` : v;
+}
+
+function formatAddonUpdateRange(item) {
+  const fromVer = formatAddonVersion(item?.installedVersion);
+  const toVer = formatAddonVersion(item?.version);
+  if (fromVer && toVer && fromVer !== toVer) {
+    return `${fromVer} -> ${toVer}`;
+  }
+  if (toVer) return toVer;
+  if (fromVer) return fromVer;
+  return "new version";
+}
+
 function resolveExtensionForBoard(board, extensionsList) {
   if (!board) return null;
   const addonId = board.addonId || board.platform?.addon?.id || null;
@@ -56,6 +74,9 @@ function initSsrOutputHost() {
       console.warn(`[extensions:ssr] unmount failed for '${prev.addonId}':`, err?.message || err);
     }
     prev.sdk?.dispose?.();
+    if (document.body) {
+      delete document.body.dataset.addonHideRoomLabels;
+    }
   }
 
   async function syncMountedOutput() {
@@ -121,6 +142,9 @@ function initSsrOutputHost() {
         return;
       }
       mounted = { addonId: targetExt.id, boardId, moduleUrl, sdk, cleanup };
+      if (document.body && targetExt.board?.hideRoomLabels === true) {
+        document.body.dataset.addonHideRoomLabels = "1";
+      }
     } catch (err) {
       console.warn(`[extensions:ssr] Failed to mount outputModule '${moduleUrl}':`, err?.message || err);
       sdk.dispose();
@@ -166,6 +190,32 @@ function initDashboardExtensionsHost() {
   const listEl = document.getElementById("addons-list");
   const statusEl = document.getElementById("addons-status");
   const remoteNoticeEl = document.getElementById("addons-remote-notice");
+  const checkUpdatesBtn = document.getElementById("addon-check-updates-btn");
+  const openCustomBtn = document.getElementById("addon-open-custom-btn");
+  const openLocalBtn = document.getElementById("addon-open-local-btn");
+  const customDialog = document.getElementById("addon-custom-dialog");
+  const customFormEl = document.getElementById("addon-custom-form");
+  const customUrlInput = document.getElementById("addon-custom-url");
+  const customRefInput = document.getElementById("addon-custom-ref");
+  const customProgressWrap = document.getElementById("addon-custom-progress-wrap");
+  const customProgressLabelEl = document.getElementById("addon-custom-progress-label");
+  const customProgressDetailEl = document.getElementById("addon-custom-progress-detail");
+  const customProgressBarEl = document.getElementById("addon-custom-progress");
+  const customDialogStatusEl = document.getElementById("addon-custom-dialog-status");
+  const customCancelBtn = document.getElementById("addon-custom-cancel");
+  const customSubmitBtn = document.getElementById("addon-custom-submit");
+  const localDialog = document.getElementById("addon-local-dialog");
+  const localFormEl = document.getElementById("addon-local-form");
+  const localPathInput = document.getElementById("addon-local-path");
+  const localBranchSelect = document.getElementById("addon-local-branch");
+  const localBrowseBtn = document.getElementById("addon-local-browse");
+  const localProgressWrap = document.getElementById("addon-local-progress-wrap");
+  const localProgressLabelEl = document.getElementById("addon-local-progress-label");
+  const localProgressDetailEl = document.getElementById("addon-local-progress-detail");
+  const localProgressBarEl = document.getElementById("addon-local-progress");
+  const localDialogStatusEl = document.getElementById("addon-local-dialog-status");
+  const localCancelBtn = document.getElementById("addon-local-cancel");
+  const localSubmitBtn = document.getElementById("addon-local-submit");
   const addonsTabBtn = document.getElementById("settings-subtab-addons");
   const settingsBtn = document.getElementById("open-settings-view");
   const dashboardBtn = document.getElementById("open-dashboard-view");
@@ -176,6 +226,7 @@ function initDashboardExtensionsHost() {
   const state = {
     extensions: [],
     available: [],
+    activeProgress: null,
     localClient: false,
     canRestart: false,
     bootId: null,
@@ -183,6 +234,7 @@ function initDashboardExtensionsHost() {
     errorsById: new Map(),
     armedRemoveId: null,
     armTimer: null,
+    progressPollTimer: null,
     loadedOnce: false,
     activeBoard: null,
     mounted: null, // { addonId, boardId, moduleUrl, sdk, cleanup, settingsCleanup }
@@ -191,8 +243,108 @@ function initDashboardExtensionsHost() {
     registeredAiTabs: new Map(), // moduleId -> { addonId, moduleUrl }
     updatePromptShownKey: "",
     updatePopupBusy: false,
+    updatePopupTargetId: null,
+    addingCustom: false,
+    addingLocal: false,
+    browsingLocal: false,
+    inspectingLocalGit: false,
+    localGitBranches: [],
+    localGitValidPath: "",
+    checkingUpdates: false,
     restarting: false,
   };
+
+  function formatProgressDetail(progress) {
+    if (!progress) return "";
+    const parts = [];
+    if (Number.isFinite(progress.percent)) parts.push(`${Math.max(0, Math.min(100, Math.round(progress.percent)))}%`);
+    if (progress.detail) parts.push(progress.detail);
+    return parts.join(" · ");
+  }
+
+  function renderCustomDialogProgress() {
+    if (customProgressWrap) {
+      if (!state.addingCustom) {
+        customProgressWrap.hidden = true;
+      } else {
+        const prog = state.activeProgress;
+        customProgressWrap.hidden = false;
+        if (customProgressLabelEl) customProgressLabelEl.textContent = prog?.label || "Resolving and installing…";
+        if (customProgressDetailEl) customProgressDetailEl.textContent = formatProgressDetail(prog);
+        if (customProgressBarEl) {
+          if (Number.isFinite(prog?.percent)) customProgressBarEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+          else customProgressBarEl.removeAttribute("value");
+        }
+      }
+    }
+    if (localProgressWrap) {
+      if (!state.addingLocal) {
+        localProgressWrap.hidden = true;
+      } else {
+        const prog = state.activeProgress;
+        localProgressWrap.hidden = false;
+        if (localProgressLabelEl) localProgressLabelEl.textContent = prog?.label || "Installing from local folder…";
+        if (localProgressDetailEl) localProgressDetailEl.textContent = formatProgressDetail(prog);
+        if (localProgressBarEl) {
+          if (Number.isFinite(prog?.percent)) localProgressBarEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+          else localProgressBarEl.removeAttribute("value");
+        }
+      }
+    }
+  }
+
+  function syncUpdateDialogProgress() {
+    if (!state.updatePopupBusy || !state.updatePopupTargetId) return;
+    const entry = state.available.find(e => e.id === state.updatePopupTargetId);
+    const prog = entry?.progress || (state.activeProgress?.id === state.updatePopupTargetId ? state.activeProgress : null);
+    if (!prog) return;
+    if (updateStatusEl) {
+      const detail = formatProgressDetail(prog);
+      updateStatusEl.textContent = detail ? `${prog.label} (${detail})` : prog.label;
+    }
+    if (updateProgressEl) {
+      updateProgressEl.hidden = false;
+      if (Number.isFinite(prog.percent)) {
+        updateProgressEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+      } else {
+        updateProgressEl.removeAttribute("value");
+      }
+    }
+  }
+
+  function syncProgressPolling() {
+    const needsPoll = Boolean(
+      state.addingCustom
+      || state.addingLocal
+      || state.updatePopupBusy
+      || state.busyIds.size > 0
+      || state.available.some(e => Boolean(e?.installing || e?.downloadingModels || e?.progress)),
+    );
+    if (needsPoll && !state.progressPollTimer) {
+      state.progressPollTimer = window.setInterval(() => {
+        void pollProgressOnce();
+      }, 450);
+    } else if (!needsPoll && state.progressPollTimer) {
+      clearInterval(state.progressPollTimer);
+      state.progressPollTimer = null;
+    }
+  }
+
+  async function pollProgressOnce() {
+    try {
+      const response = await fetch("/api/platform/extensions", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data?.available)) state.available = data.available;
+      state.activeProgress = data?.activeProgress || null;
+      renderCustomDialogProgress();
+      syncUpdateDialogProgress();
+      renderAddonsList();
+      syncProgressPolling();
+    } catch {
+      // Transient error during restart; ignore
+    }
+  }
 
   const updateDialog = document.getElementById("addon-update-dialog");
   const updateTitleEl = document.getElementById("addon-update-title");
@@ -285,9 +437,7 @@ function initDashboardExtensionsHost() {
       const name = document.createElement("strong");
       name.textContent = item.name || item.id;
       const meta = document.createElement("span");
-      const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
-      const toSha = item.commit ? item.commit.slice(0, 7) : "?";
-      meta.textContent = `${fromSha} -> ${toSha}`;
+      meta.textContent = formatAddonUpdateRange(item);
       li.append(name, meta);
       updateListEl.append(li);
     }
@@ -305,10 +455,8 @@ function initDashboardExtensionsHost() {
           : `${items.length} installed add-ons have updates available. Open the dashboard on the TableTop Beamer PC to install.`;
       } else {
         const item = items[0];
-        const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
-        const toSha = item.commit ? item.commit.slice(0, 7) : "?";
         const suffix = state.localClient ? "" : " Open the dashboard on the TableTop Beamer PC to install.";
-        updateStatusEl.textContent = `${item.name || item.id} has a new update available (${fromSha} -> ${toSha}).${suffix}`;
+        updateStatusEl.textContent = `${item.name || item.id} has an update available (${formatAddonUpdateRange(item)}).${suffix}`;
       }
     }
     renderUpdateDialogItems(items);
@@ -321,9 +469,10 @@ function initDashboardExtensionsHost() {
       updateLaterBtn.textContent = "Later";
     }
     if (updateInstallBtn) {
+      const needsRestart = items.some(item => item.kind !== "board-package" && item.requiresRestartOnUpdate !== false);
       updateInstallBtn.hidden = !state.localClient;
       updateInstallBtn.disabled = false;
-      updateInstallBtn.textContent = state.canRestart
+      updateInstallBtn.textContent = (needsRestart && state.canRestart)
         ? (isMulti ? "Update all and restart" : "Update and restart")
         : (isMulti ? "Update all" : "Update");
     }
@@ -391,6 +540,8 @@ function initDashboardExtensionsHost() {
     const failures = [];
     for (let i = 0; i < targets.length; i++) {
       const item = targets[i];
+      state.updatePopupTargetId = item.id;
+      syncProgressPolling();
       if (updateStatusEl) {
         updateStatusEl.textContent = targets.length > 1
           ? `Updating ${item.name || item.id} (${i + 1}/${targets.length})…`
@@ -406,6 +557,8 @@ function initDashboardExtensionsHost() {
         failures.push(`${item.name || item.id}: ${err?.message || err}`);
       }
     }
+    state.updatePopupTargetId = null;
+    syncProgressPolling();
 
     if (failures.length) {
       state.updatePopupBusy = false;
@@ -591,6 +744,11 @@ function initDashboardExtensionsHost() {
       delete document.body.dataset.addonActive;
       delete document.body.dataset.addonBoardId;
       delete document.body.dataset.addonCustomStage;
+      delete document.body.dataset.addonHideClassic;
+      delete document.body.dataset.addonHideWargame;
+      delete document.body.dataset.addonHideXeno;
+      delete document.body.dataset.addonHideCameraFx;
+      delete document.body.dataset.addonHideRoomLabels;
     }
     syncDashboardHostVisibility();
     try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
@@ -645,15 +803,21 @@ function initDashboardExtensionsHost() {
       return;
     }
 
+    const boardDesc = addonMeta.board || targetBoard.platform?.addon?.board || {};
     if (document.body) {
       document.body.dataset.addonActive = "1";
       document.body.dataset.addonBoardId = targetBoard.id;
+      document.body.dataset.addonHideClassic = boardDesc.hideClassicBoardPanels === false ? "0" : "1";
+      document.body.dataset.addonHideWargame = (boardDesc.hideWargameDock === false || boardDesc.showPlatformFeatures === true) ? "0" : "1";
+      document.body.dataset.addonHideXeno = boardDesc.hideXenoAiPanel === false ? "0" : "1";
+      document.body.dataset.addonHideCameraFx = boardDesc.hideCameraEffectsSwitch === false ? "0" : "1";
+      document.body.dataset.addonHideRoomLabels = boardDesc.hideRoomLabels === true ? "1" : "0";
     }
 
     const sdk = createAddonClientContext({
       addonId: addonMeta.id,
       boardId: targetBoard.id,
-      board: addonMeta.board || targetBoard.platform?.addon?.board || null,
+      board: boardDesc,
       stageHost,
       dashboardHost,
       settingsHost,
@@ -665,6 +829,7 @@ function initDashboardExtensionsHost() {
           reason: "addon-switch-board",
         });
       },
+      onRefreshBoard: () => refreshBoardCatalog({ updatedBoardId: targetBoard.id }),
     });
 
     if (dashboardHost) {
@@ -714,7 +879,7 @@ function initDashboardExtensionsHost() {
         return;
       }
 
-      if (stageHost && stageHost.childElementCount > 0) {
+      if (stageHost && stageHost.childElementCount > 0 && boardDesc.hasCustomStage !== false) {
         sdk.setCustomStageActive(true);
       }
 
@@ -746,12 +911,13 @@ function initDashboardExtensionsHost() {
     }
   }
 
-  async function refreshBoardCatalog({ removedBoardId = null } = {}) {
+  async function refreshBoardCatalog({ removedBoardId = null, updatedBoardId = null } = {}) {
     const zoneLoader = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
     if (!zoneLoader) return;
     await zoneLoader.loadExternalBoardZones?.();
     zoneLoader.syncBoardSelectOptions?.();
-    if (removedBoardId && window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.() === removedBoardId) {
+    const activeId = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.();
+    if (removedBoardId && activeId === removedBoardId) {
       const boardSel = document.getElementById("board-select");
       const fallbackId = boardSel?.options?.[0]?.value || "";
       if (fallbackId) {
@@ -760,6 +926,11 @@ function initDashboardExtensionsHost() {
           reason: "addon-removed",
         });
       }
+    } else if (updatedBoardId && activeId === updatedBoardId) {
+      window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(updatedBoardId, {
+        emitLiveContext: true,
+        reason: "addon-updated",
+      });
     }
   }
 
@@ -789,25 +960,36 @@ function initDashboardExtensionsHost() {
       const live = loadedById.get(entry.id) || null;
       cards.push({
         id: entry.id,
+        kind: entry.kind || "sdk",
+        version: entry.version || live?.version || "",
+        installedVersion: entry.installedVersion || (entry.installed || live ? (live?.version || entry.version || "") : ""),
         name: entry.name || live?.name || entry.id,
         label: entry.label || `${entry.name || entry.id} Addon`,
         description: entry.description || live?.description || "",
         author: entry.author || "",
         repository: entry.repository || "",
+        localPath: entry.localPath || "",
         homepage: entry.homepage || "",
         commit: entry.commit || "",
+        ref: entry.ref || "",
         installedCommit: entry.installedCommit || "",
         installed: Boolean(entry.installed || live),
         managed: Boolean(entry.managed),
         developerFolder: Boolean(entry.developerFolder),
         update: Boolean(entry.update),
+        requiresRestartOnUpdate: entry.requiresRestartOnUpdate !== false && entry.kind !== "board-package",
         restartRequired: Boolean(entry.restartRequired),
         localOverride: Boolean(entry.localOverride),
         installing: Boolean(entry.installing || state.busyIds.get(entry.id) === "installing"),
         updating: Boolean(state.busyIds.get(entry.id) === "updating"),
+        downloadingModels: Boolean(entry.downloadingModels || state.busyIds.get(entry.id) === "downloading-models"),
+        refreshing: Boolean(state.busyIds.get(entry.id) === "refreshing"),
         removing: Boolean(entry.removing || state.busyIds.get(entry.id) === "removing"),
-        boardId: live?.board?.id || null,
-        boardName: live?.board?.name || entry.name || entry.id,
+        progress: entry.progress || null,
+        models: Array.isArray(entry.models) ? entry.models : [],
+        missingRequiredModels: Number(entry.missingRequiredModels) || 0,
+        boardId: live?.board?.id || entry.boardId || null,
+        boardName: live?.board?.name || entry.boardName || entry.name || entry.id,
         inCatalog: true,
       });
     }
@@ -816,11 +998,15 @@ function initDashboardExtensionsHost() {
       if (ext?.builtin || catalogIds.has(ext.id)) continue;
       cards.push({
         id: ext.id,
+        kind: "sdk",
+        version: ext.version || "",
+        installedVersion: ext.version || "",
         name: ext.name || ext.id,
         label: ext.name || ext.id,
         description: ext.description || "",
         author: "",
         repository: "",
+        localPath: "",
         homepage: "",
         commit: "",
         installedCommit: "",
@@ -828,11 +1014,16 @@ function initDashboardExtensionsHost() {
         managed: false,
         developerFolder: true,
         update: false,
+        requiresRestartOnUpdate: true,
         restartRequired: false,
         localOverride: false,
         installing: false,
         updating: false,
+        downloadingModels: Boolean(state.busyIds.get(ext.id) === "downloading-models"),
         removing: false,
+        progress: null,
+        models: Array.isArray(ext.models) ? ext.models : [],
+        missingRequiredModels: 0,
         boardId: ext.board?.id || null,
         boardName: ext.board?.name || ext.name || ext.id,
         inCatalog: false,
@@ -840,7 +1031,42 @@ function initDashboardExtensionsHost() {
     }
 
     if (remoteNoticeEl) {
-      remoteNoticeEl.hidden = state.localClient || cards.length === 0;
+      remoteNoticeEl.hidden = state.localClient;
+    }
+    const hasTrackableAddon = state.available.some(e => Boolean(e?.repository || e?.localPath));
+    if (checkUpdatesBtn) {
+      checkUpdatesBtn.hidden = !hasTrackableAddon;
+      checkUpdatesBtn.disabled = state.checkingUpdates || state.addingCustom || state.addingLocal || state.restarting;
+      checkUpdatesBtn.textContent = state.checkingUpdates ? "Checking…" : "Check updates";
+    }
+    if (openCustomBtn) {
+      openCustomBtn.hidden = !state.localClient;
+      openCustomBtn.disabled = state.addingCustom || state.addingLocal || state.restarting;
+    }
+    if (openLocalBtn) {
+      openLocalBtn.hidden = !state.localClient;
+      openLocalBtn.disabled = state.addingCustom || state.addingLocal || state.restarting;
+    }
+    if (customUrlInput) customUrlInput.disabled = state.addingCustom;
+    if (customRefInput) customRefInput.disabled = state.addingCustom;
+    if (customCancelBtn) customCancelBtn.disabled = state.addingCustom;
+    if (customSubmitBtn) {
+      customSubmitBtn.disabled = state.addingCustom || state.restarting;
+      customSubmitBtn.textContent = state.addingCustom ? "Adding & installing…" : "Add & install";
+    }
+    if (localPathInput) localPathInput.disabled = state.addingLocal || state.browsingLocal;
+    if (localBranchSelect) {
+      localBranchSelect.disabled = state.addingLocal || state.browsingLocal || state.inspectingLocalGit || state.localGitBranches.length === 0;
+    }
+    if (localBrowseBtn) {
+      localBrowseBtn.disabled = state.addingLocal || state.browsingLocal;
+      localBrowseBtn.textContent = state.browsingLocal ? "Opening…" : "Browse…";
+    }
+    if (localCancelBtn) localCancelBtn.disabled = state.addingLocal;
+    if (localSubmitBtn) {
+      const hasValidBranch = state.localGitBranches.length > 0 && Boolean(localBranchSelect?.value);
+      localSubmitBtn.disabled = state.addingLocal || state.browsingLocal || state.inspectingLocalGit || !hasValidBranch || state.restarting;
+      localSubmitBtn.textContent = state.addingLocal ? "Adding & installing…" : "Add & install";
     }
 
     listEl.replaceChildren();
@@ -848,10 +1074,12 @@ function initDashboardExtensionsHost() {
       const empty = document.createElement("div");
       empty.className = "addon-empty-state";
       const title = document.createElement("strong");
-      title.textContent = "No add-ons available yet";
+      title.textContent = "No registered add-ons yet";
       const copy = document.createElement("p");
       copy.className = "settings-hint";
-      copy.textContent = "Installed add-ons appear directly in the Boards dropdown under Settings -> Board. Developers can follow docs/addon-sdk.md to build custom board add-ons.";
+      copy.textContent = state.localClient
+        ? "Click \"+ Add from GitHub\" above to install a Board Package or SDK add-on locally, or follow docs/addon-sdk.md to register an official add-on."
+        : "Installed add-ons appear in Settings -> Board. Open this dashboard on the TableTop Beamer PC to add custom GitHub board packages or SDK add-ons locally.";
       empty.append(title, copy);
       listEl.append(empty);
       return;
@@ -868,12 +1096,25 @@ function initDashboardExtensionsHost() {
       const titleWrap = document.createElement("div");
       titleWrap.className = "addon-card-title-wrap";
 
+      const titleRow = document.createElement("div");
+      titleRow.className = "addon-card-title-row";
+
       const title = document.createElement("h3");
       title.className = "addon-card-title";
       title.textContent = item.name;
-      titleWrap.append(title);
+      titleRow.append(title);
 
-      if (item.author || item.repository) {
+      const displayVersion = formatAddonVersion(item.installed ? (item.installedVersion || item.version) : item.version);
+      if (displayVersion) {
+        const verTag = document.createElement("span");
+        verTag.className = "addon-version-tag";
+        verTag.textContent = displayVersion;
+        verTag.title = item.installed ? `Installed version ${displayVersion}` : `Available version ${displayVersion}`;
+        titleRow.append(verTag);
+      }
+      titleWrap.append(titleRow);
+
+      if (item.author || item.repository || item.localPath) {
         const meta = document.createElement("div");
         meta.className = "addon-card-meta";
         if (item.author) {
@@ -889,31 +1130,42 @@ function initDashboardExtensionsHost() {
           repoLink.rel = "noopener noreferrer";
           repoLink.textContent = item.repository;
           meta.append(repoLink);
+        } else if (item.localPath) {
+          const pathSpan = document.createElement("span");
+          pathSpan.className = "addon-local-path-meta";
+          pathSpan.title = item.localPath;
+          pathSpan.textContent = item.localPath;
+          meta.append(pathSpan);
         }
-        if (item.commit) {
-          const sha = document.createElement("code");
-          sha.className = "addon-commit-pill";
-          sha.title = `Pinned commit ${item.commit}`;
-          sha.textContent = item.commit.slice(0, 7);
-          meta.append(sha);
+        if (item.ref && item.ref !== "main") {
+          const refPill = document.createElement("code");
+          refPill.className = "addon-commit-pill";
+          refPill.title = `Installed from non-main branch ${item.ref}`;
+          refPill.textContent = item.ref;
+          meta.append(refPill);
         }
         titleWrap.append(meta);
       }
 
       const badges = document.createElement("div");
       badges.className = "addon-card-badges";
+      if (item.kind === "board-package") {
+        badges.append(buildBadge("Board package", "pkg"));
+      }
       if (item.restartRequired) {
         badges.append(buildBadge("Restart required", "warn"));
       } else if (item.update) {
-        badges.append(buildBadge("Update available", "warn"));
+        const targetVer = formatAddonVersion(item.version);
+        const curVer = formatAddonVersion(item.installedVersion);
+        badges.append(buildBadge(
+          targetVer && targetVer !== curVer ? `Update -> ${targetVer}` : "Update available",
+          "warn",
+        ));
       } else if (item.installed) {
         badges.append(buildBadge("Installed", "ok"));
       }
-      if (item.developerFolder) {
-        badges.append(buildBadge("Developer folder", "muted"));
-      }
       if (item.localOverride) {
-        badges.append(buildBadge("Local catalog", "accent"));
+        badges.append(buildBadge("Local custom", "accent"));
       }
 
       head.append(titleWrap, badges);
@@ -926,9 +1178,52 @@ function initDashboardExtensionsHost() {
         card.append(desc);
       }
 
+      const activeItemProgress = item.progress
+        || (item.installing || item.updating || item.downloadingModels
+          ? {
+            label: item.downloadingModels
+              ? `Downloading models for ${item.name}…`
+              : (item.updating ? `Updating ${item.name}…` : `Installing ${item.name}…`),
+            detail: "",
+            percent: null,
+          }
+          : null);
+      if (activeItemProgress) {
+        const progBox = document.createElement("div");
+        progBox.className = "addon-install-progress";
+        const progHead = document.createElement("div");
+        progHead.className = "addon-install-progress-head";
+        const progLabel = document.createElement("span");
+        progLabel.className = "addon-install-progress-label";
+        progLabel.textContent = activeItemProgress.label || "Working…";
+        const progDetail = document.createElement("span");
+        progDetail.className = "addon-install-progress-detail";
+        progDetail.textContent = formatProgressDetail(activeItemProgress);
+        progHead.append(progLabel, progDetail);
+        const bar = document.createElement("progress");
+        bar.max = 100;
+        if (Number.isFinite(activeItemProgress.percent)) {
+          bar.value = Math.max(0, Math.min(100, Math.round(activeItemProgress.percent)));
+        }
+        progBox.append(progHead, bar);
+        card.append(progBox);
+      }
+
+      if (item.models.length > 0 && item.installed) {
+        const readyCount = item.models.filter(m => m.installed).length;
+        const modelsNote = document.createElement("p");
+        modelsNote.className = item.missingRequiredModels > 0
+          ? "addon-models-note is-missing"
+          : "addon-models-note";
+        modelsNote.textContent = item.missingRequiredModels > 0
+          ? `Models: ${readyCount}/${item.models.length} downloaded (${item.missingRequiredModels} required missing)`
+          : `Models ready (${readyCount}/${item.models.length} in extensions/${item.id}-data/)`;
+        card.append(modelsNote);
+      }
+
       const actions = document.createElement("div");
       actions.className = "addon-card-actions";
-      const isBusy = item.installing || item.updating || item.removing || state.restarting;
+      const isBusy = item.installing || item.updating || item.downloadingModels || item.refreshing || item.removing || state.restarting;
 
       if (item.update && item.managed && !item.restartRequired) {
         const updateBtn = document.createElement("button");
@@ -936,7 +1231,9 @@ function initDashboardExtensionsHost() {
         updateBtn.className = "rd-btn rd-btn-primary";
         updateBtn.dataset.addonAction = "update";
         updateBtn.disabled = isBusy || !state.localClient;
-        updateBtn.textContent = item.updating ? "Updating…" : (state.canRestart ? "Update and restart" : "Update");
+        updateBtn.textContent = item.updating
+          ? "Updating…"
+          : (item.requiresRestartOnUpdate && state.canRestart ? "Update and restart" : "Update");
         updateBtn.addEventListener("click", () => void triggerInstall(item, true));
         actions.append(updateBtn);
       }
@@ -988,7 +1285,20 @@ function initDashboardExtensionsHost() {
         actions.append(installBtn);
       }
 
-      if (item.installed && item.managed) {
+      if (item.installed && item.models.length > 0 && item.models.some(m => !m.installed) && state.localClient) {
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = item.missingRequiredModels > 0 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        dlBtn.dataset.addonAction = "download-models";
+        dlBtn.disabled = isBusy;
+        dlBtn.textContent = item.downloadingModels ? "Downloading models…" : "Download models";
+        dlBtn.addEventListener("click", () => void triggerDownloadModels(item));
+        actions.append(dlBtn);
+      }
+
+      const canRemoveLocal = Boolean((item.localOverride || item.developerFolder) && state.localClient);
+      const canRemoveCatalog = Boolean(!item.localOverride && item.installed && item.managed);
+      if (canRemoveLocal || canRemoveCatalog) {
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
         const isArmed = state.armedRemoveId === item.id;
@@ -1008,7 +1318,11 @@ function initDashboardExtensionsHost() {
             return;
           }
           disarmRemove();
-          void triggerRemove(item);
+          if (canRemoveLocal) {
+            void triggerForgetCustom(item);
+          } else {
+            void triggerRemove(item);
+          }
         });
         actions.append(removeBtn);
       }
@@ -1027,19 +1341,15 @@ function initDashboardExtensionsHost() {
       } else if (item.update && item.managed) {
         const note = document.createElement("p");
         note.className = "addon-card-note";
-        const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
-        const toSha = item.commit ? item.commit.slice(0, 7) : "?";
-        note.textContent = `Update available (${fromSha} -> ${toSha}). Saved data in extensions/${item.id}-data/ is kept.`;
+        const delta = formatAddonUpdateRange(item);
+        note.textContent = item.kind === "board-package"
+          ? `Update available: ${delta}. Updates immediately without restart.`
+          : `Update available: ${delta}. Saved data in extensions/${item.id}-data/ is kept.`;
         card.append(note);
       } else if (item.installed && item.boardId) {
         const note = document.createElement("p");
         note.className = "addon-card-note";
         note.textContent = `Selectable in Settings -> Board as "${item.boardName}".`;
-        card.append(note);
-      } else if (item.developerFolder) {
-        const note = document.createElement("p");
-        note.className = "addon-card-note";
-        note.textContent = `Loaded from local folder extensions/${item.id}/. Managed manually.`;
         card.append(note);
       }
 
@@ -1056,26 +1366,74 @@ function initDashboardExtensionsHost() {
     }
   }
 
-  async function refresh() {
+  let bgCheckFollowupTimer = null;
+
+  async function refresh({ checkUpdates = false } = {}) {
     try {
-      const response = await fetch("/api/platform/extensions", { cache: "no-store" });
+      const url = checkUpdates ? "/api/platform/extensions?check=1" : "/api/platform/extensions";
+      const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       state.extensions = Array.isArray(data?.extensions) ? data.extensions : [];
       state.available = Array.isArray(data?.available) ? data.available : [];
+      state.activeProgress = data?.activeProgress || null;
       state.localClient = Boolean(data?.localClient);
       state.canRestart = Boolean(data?.canRestart);
       if (typeof data?.bootId === "string" && data.bootId) state.bootId = data.bootId;
       state.loadedOnce = true;
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
+      renderCustomDialogProgress();
       renderAddonsList();
+      syncProgressPolling();
       maybePromptAddonUpdates();
       await syncMountedAddonForBoard(window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || state.activeBoard);
+      if (data?.checkingUpdates && !bgCheckFollowupTimer) {
+        bgCheckFollowupTimer = window.setTimeout(() => {
+          bgCheckFollowupTimer = null;
+          void refresh({ checkUpdates: false });
+        }, 1800);
+      }
     } catch (err) {
       if (state.loadedOnce) {
         setStatus(`Could not load add-ons: ${err?.message || err}`, true);
       }
+    }
+  }
+
+  async function triggerCheckAllUpdates() {
+    if (state.checkingUpdates) return;
+    state.checkingUpdates = true;
+    setStatus("Checking for add-on updates…");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/check-updates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Update check failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonsTabUpdateBadge();
+      const count = Number(data.updatesAvailable) || 0;
+      const failed = Number(data.failed) || 0;
+      const checked = Number(data.checked) || 0;
+      if (count > 0) {
+        setStatus(`${count} add-on ${count === 1 ? "update" : "updates"} available.`);
+      } else if (failed > 0 && checked === 0) {
+        setStatus("Could not reach GitHub right now (offline or unreachable).");
+      } else {
+        setStatus("All add-ons are up to date.");
+      }
+    } catch (err) {
+      setStatus(err?.message || String(err), true);
+    } finally {
+      state.checkingUpdates = false;
+      renderAddonsList();
     }
   }
 
@@ -1086,6 +1444,7 @@ function initDashboardExtensionsHost() {
     state.busyIds.set(item.id, isUpdate ? "updating" : "installing");
     setStatus(isUpdate ? `Updating ${item.name}…` : `Downloading and installing ${item.name}…`);
     renderAddonsList();
+    syncProgressPolling();
 
     try {
       const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/install`, {
@@ -1099,18 +1458,25 @@ function initDashboardExtensionsHost() {
       }
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
-      await refreshBoardCatalog();
+      await refreshBoardCatalog({
+        updatedBoardId: isUpdate && data.kind === "board-package" ? (data.boardId || item.boardId || null) : null,
+      });
       if (data.restartRequired && isUpdate && state.canRestart && !quietRestart) {
         await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
       } else if (data.restartRequired) {
         setStatus(`${item.name} updated. Restart TableTop Beamer to apply.`);
       } else {
         const loaded = state.extensions.find(e => e.id === item.id);
-        setStatus(loaded?.board
-          ? `${item.name} installed — now selectable under Boards.`
-          : `${item.name} is ready.`);
+        const hasBoard = Boolean(loaded?.board || data.boardId);
+        const modelSuffix = data.modelsDownloaded > 0
+          ? ` (${data.modelsDownloaded} ${data.modelsDownloaded === 1 ? "model" : "models"} downloaded)`
+          : "";
+        setStatus(hasBoard
+          ? `${item.name} ${isUpdate ? "updated" : "installed"}${modelSuffix} — now selectable under Boards.`
+          : `${item.name} is ready${modelSuffix}.`);
       }
       return data;
     } catch (err) {
@@ -1123,6 +1489,42 @@ function initDashboardExtensionsHost() {
       state.busyIds.delete(item.id);
       syncAddonsTabUpdateBadge();
       renderAddonsList();
+      syncProgressPolling();
+    }
+  }
+
+  async function triggerDownloadModels(item) {
+    if (state.busyIds.has(item.id)) return;
+    state.errorsById.delete(item.id);
+    state.busyIds.set(item.id, "downloading-models");
+    setStatus(`Downloading models for ${item.name}…`);
+    renderAddonsList();
+    syncProgressPolling();
+    try {
+      const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/models/download`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ includeOptional: true }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Model download failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
+      const dl = Number(data.downloaded) || 0;
+      setStatus(dl > 0
+        ? `Downloaded ${dl} ${dl === 1 ? "model" : "models"} for ${item.name}.`
+        : `All models for ${item.name} are already up to date.`);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      state.errorsById.set(item.id, msg);
+      setStatus(msg, true);
+    } finally {
+      state.busyIds.delete(item.id);
+      renderAddonsList();
+      syncProgressPolling();
     }
   }
 
@@ -1152,7 +1554,9 @@ function initDashboardExtensionsHost() {
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({ removedBoardId });
-      setStatus(`${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
+      setStatus(data.kind === "board-package" || item.kind === "board-package"
+        ? `${item.name} removed from Boards.`
+        : `${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
     } catch (err) {
       const msg = err?.message || String(err);
       state.errorsById.set(item.id, msg);
@@ -1162,6 +1566,384 @@ function initDashboardExtensionsHost() {
       renderAddonsList();
     }
   }
+
+  async function triggerRefreshCustom(item) {
+    if (state.busyIds.has(item.id)) return;
+    state.errorsById.delete(item.id);
+    state.busyIds.set(item.id, "refreshing");
+    setStatus(`Checking ${item.repository} on GitHub for newer commits…`);
+    renderAddonsList();
+    try {
+      const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Update check failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonsTabUpdateBadge();
+      if (data.updateAvailable) {
+        const delta = formatAddonUpdateRange({
+          installedVersion: data.installedVersion || item.installedVersion,
+          version: data.version || item.version,
+          installedCommit: data.installedCommit || item.installedCommit,
+          commit: data.commit || item.commit,
+        });
+        setStatus(`Update found for ${item.name} (${delta}). Click Update to install.`);
+      } else {
+        const ver = formatAddonVersion(data.version || item.installedVersion || item.version);
+        setStatus(`${item.name} is already up to date${ver ? ` (${ver})` : ""}.`);
+      }
+    } catch (err) {
+      const msg = err?.message || String(err);
+      state.errorsById.set(item.id, msg);
+      setStatus(msg, true);
+    } finally {
+      state.busyIds.delete(item.id);
+      renderAddonsList();
+    }
+  }
+
+  async function triggerForgetCustom(item) {
+    if (state.busyIds.has(item.id)) return;
+    state.errorsById.delete(item.id);
+    state.busyIds.set(item.id, "removing");
+    setStatus(`Deleting ${item.name} from local add-on list…`);
+    renderAddonsList();
+    const removedBoardId = item.boardId || item.id;
+    try {
+      if (state.mounted?.addonId === item.id) {
+        await unmountActiveAddon();
+      }
+      const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/forget`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Delete failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog({ removedBoardId });
+      setStatus(data.localFolderPreserved
+        ? `${item.name} removed from TableTop Beamer. Your local add-on folder was kept untouched.`
+        : (item.kind === "board-package"
+          ? `${item.name} removed from Boards.`
+          : `${item.name} removed from TableTop Beamer.`));
+    } catch (err) {
+      const msg = err?.message || String(err);
+      state.errorsById.set(item.id, msg);
+      setStatus(msg, true);
+    } finally {
+      state.busyIds.delete(item.id);
+      renderAddonsList();
+    }
+  }
+
+  function setCustomDialogStatus(message, isError = false) {
+    if (!customDialogStatusEl) return;
+    const text = String(message || "").trim();
+    customDialogStatusEl.textContent = text;
+    customDialogStatusEl.hidden = !text;
+    customDialogStatusEl.classList.toggle("is-error", Boolean(isError && text));
+  }
+
+  function closeCustomDialog() {
+    if (!customDialog || state.addingCustom) return;
+    setCustomDialogStatus("");
+    if (customDialog.open) customDialog.close();
+  }
+
+  openCustomBtn?.addEventListener("click", () => {
+    if (!customDialog || !state.localClient || state.addingCustom) return;
+    setCustomDialogStatus("");
+    if (!customDialog.open) customDialog.showModal();
+    customUrlInput?.focus();
+  });
+
+  customCancelBtn?.addEventListener("click", closeCustomDialog);
+  customDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeCustomDialog();
+  });
+  customDialog?.addEventListener("click", (event) => {
+    if (event.target === customDialog) closeCustomDialog();
+  });
+
+  customFormEl?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.addingCustom || !state.localClient) return;
+    const url = (customUrlInput?.value || "").trim();
+    const ref = (customRefInput?.value || "").trim();
+    if (!url) return;
+    state.addingCustom = true;
+    state.activeProgress = {
+      id: "__custom__",
+      stage: "resolving",
+      label: `Resolving ${url}…`,
+      detail: "",
+      percent: null,
+    };
+    setCustomDialogStatus("");
+    renderCustomDialogProgress();
+    renderAddonsList();
+    syncProgressPolling();
+    try {
+      const response = await fetch("/api/platform/extensions/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, ref, install: true }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Add-on install failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
+      if (customUrlInput) customUrlInput.value = "";
+      if (customRefInput) customRefInput.value = "";
+      setCustomDialogStatus("");
+      if (customDialog?.open) customDialog.close();
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog();
+      const name = data?.entry?.name || data?.id || "Add-on";
+      const modelSuffix = data.modelsDownloaded > 0
+        ? ` (${data.modelsDownloaded} ${data.modelsDownloaded === 1 ? "model" : "models"} downloaded)`
+        : "";
+      if (data.restartRequired && state.canRestart) {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } else if (data.restartRequired) {
+        setStatus(`${name} updated locally${modelSuffix}. Restart TableTop Beamer to apply.`);
+      } else {
+        setStatus(`${name} added locally and installed${modelSuffix} — now selectable under Boards.`);
+      }
+    } catch (err) {
+      setCustomDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.addingCustom = false;
+      state.activeProgress = null;
+      renderCustomDialogProgress();
+      renderAddonsList();
+      syncProgressPolling();
+    }
+  });
+
+  function setLocalDialogStatus(message, isError = false) {
+    if (!localDialogStatusEl) return;
+    const text = String(message || "").trim();
+    localDialogStatusEl.textContent = text;
+    localDialogStatusEl.hidden = !text;
+    localDialogStatusEl.classList.toggle("is-error", Boolean(isError && text));
+  }
+
+  function resetLocalBranches(placeholderText = "Select a Git folder first…") {
+    state.localGitBranches = [];
+    state.localGitValidPath = "";
+    if (!localBranchSelect) return;
+    localBranchSelect.replaceChildren();
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = placeholderText;
+    localBranchSelect.append(opt);
+    localBranchSelect.value = "";
+  }
+
+  let localGitProbeSeq = 0;
+  let localPathDebounceTimer = null;
+
+  async function inspectLocalGitFolder(rawPath) {
+    const folderPath = String(rawPath || "").trim();
+    if (!folderPath) {
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      renderAddonsList();
+      return;
+    }
+    const seq = ++localGitProbeSeq;
+    state.inspectingLocalGit = true;
+    resetLocalBranches("Reading Git branches…");
+    setLocalDialogStatus("");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/local-git-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (seq !== localGitProbeSeq) return;
+      if (!response.ok || data?.ok === false || !Array.isArray(data?.branches) || data.branches.length === 0) {
+        throw new Error(data?.error || "Folder is not a valid Git repository.");
+      }
+      state.localGitBranches = data.branches;
+      state.localGitValidPath = data.path || folderPath;
+      if (localBranchSelect) {
+        localBranchSelect.replaceChildren();
+        for (const b of data.branches) {
+          const opt = document.createElement("option");
+          opt.value = b;
+          opt.textContent = b === data.currentBranch ? `${b} (checked out)` : b;
+          localBranchSelect.append(opt);
+        }
+        localBranchSelect.value = data.defaultBranch || data.branches[0];
+      }
+      setLocalDialogStatus("");
+    } catch (err) {
+      if (seq !== localGitProbeSeq) return;
+      resetLocalBranches("Not a Git repository");
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      if (seq === localGitProbeSeq) {
+        state.inspectingLocalGit = false;
+        renderAddonsList();
+      }
+    }
+  }
+
+  function closeLocalDialog() {
+    if (!localDialog || state.addingLocal || state.browsingLocal) return;
+    setLocalDialogStatus("");
+    if (localDialog.open) localDialog.close();
+  }
+
+  openLocalBtn?.addEventListener("click", () => {
+    if (!localDialog || !state.localClient || state.addingLocal) return;
+    setLocalDialogStatus("");
+    if (!localPathInput?.value?.trim()) {
+      resetLocalBranches();
+    } else if (localPathInput.value.trim() !== state.localGitValidPath) {
+      void inspectLocalGitFolder(localPathInput.value);
+    }
+    if (!localDialog.open) localDialog.showModal();
+    renderAddonsList();
+    localPathInput?.focus();
+  });
+
+  localPathInput?.addEventListener("input", () => {
+    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
+    const val = (localPathInput.value || "").trim();
+    if (!val) {
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      renderAddonsList();
+      return;
+    }
+    localPathDebounceTimer = setTimeout(() => {
+      void inspectLocalGitFolder(localPathInput.value);
+    }, 350);
+  });
+  localPathInput?.addEventListener("change", () => {
+    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
+    void inspectLocalGitFolder(localPathInput.value);
+  });
+
+  localCancelBtn?.addEventListener("click", closeLocalDialog);
+  localDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeLocalDialog();
+  });
+  localDialog?.addEventListener("click", (event) => {
+    if (event.target === localDialog) closeLocalDialog();
+  });
+
+  localBrowseBtn?.addEventListener("click", async () => {
+    if (state.browsingLocal || state.addingLocal || !state.localClient) return;
+    state.browsingLocal = true;
+    setLocalDialogStatus("");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/browse-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || "Could not open folder picker.");
+      }
+      if (data.path && localPathInput) {
+        localPathInput.value = data.path;
+        state.browsingLocal = false;
+        await inspectLocalGitFolder(data.path);
+        localBranchSelect?.focus();
+        return;
+      } else if (data.supported === false) {
+        setLocalDialogStatus("Native folder picker unavailable on this display; paste the Git folder path directly above.");
+      }
+    } catch (err) {
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.browsingLocal = false;
+      renderAddonsList();
+    }
+  });
+
+  localFormEl?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.addingLocal || !state.localClient) return;
+    const folderPath = (localPathInput?.value || "").trim();
+    const branch = (localBranchSelect?.value || "").trim();
+    if (!folderPath || !branch) return;
+    state.addingLocal = true;
+    state.activeProgress = {
+      id: "__local__",
+      stage: "loading",
+      label: `Installing from local Git folder (${branch})…`,
+      detail: folderPath,
+      percent: null,
+    };
+    setLocalDialogStatus("");
+    renderCustomDialogProgress();
+    renderAddonsList();
+    syncProgressPolling();
+    try {
+      const response = await fetch("/api/platform/extensions/local-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath, branch }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Local add-on install failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
+      if (localPathInput) localPathInput.value = "";
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      if (localDialog?.open) localDialog.close();
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog();
+      const name = data?.entry?.name || data?.id || "Add-on";
+      if (data.restartRequired && state.canRestart) {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } else if (data.restartRequired) {
+        setStatus(`${name} updated from local Git folder. Restart TableTop Beamer to apply.`);
+      } else {
+        setStatus(`${name} added from local Git folder (${branch}) — now selectable under Boards.`);
+      }
+    } catch (err) {
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.addingLocal = false;
+      state.activeProgress = null;
+      renderCustomDialogProgress();
+      renderAddonsList();
+      syncProgressPolling();
+    }
+  });
 
   window.addEventListener("ttb:board-changed", (event) => {
     const board = event?.detail?.board || null;
@@ -1176,10 +1958,11 @@ function initDashboardExtensionsHost() {
     });
   }
 
-  addonsTabBtn?.addEventListener("click", () => void refresh());
+  checkUpdatesBtn?.addEventListener("click", () => void triggerCheckAllUpdates());
+  addonsTabBtn?.addEventListener("click", () => void refresh({ checkUpdates: true }));
   settingsBtn?.addEventListener("click", () => {
     syncDashboardHostVisibility();
-    if (document.body.dataset.settingsSection === "addons") void refresh();
+    if (document.body.dataset.settingsSection === "addons") void refresh({ checkUpdates: true });
   });
   dashboardBtn?.addEventListener("click", () => syncDashboardHostVisibility());
 
@@ -1188,7 +1971,7 @@ function initDashboardExtensionsHost() {
     selectAddonBoard,
     getMountedAddon: () => state.mounted?.addonId || null,
   };
-  void refresh();
+  void refresh({ checkUpdates: true });
 }
 
 const normalizedPath = window.location.pathname.replace(/\/$/, "") || "/";

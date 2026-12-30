@@ -8785,20 +8785,21 @@ body[data-addon-custom-stage="1"].align-mode-active #addon-stage-host {
   display: none !important;
 }
 
-body[data-addon-active="1"] #quick-mode-panel,
-body[data-addon-active="1"] #room-animation-panel,
-body[data-addon-active="1"] #inside-global-panel,
-body[data-addon-active="1"] #outside-global-panel,
-body[data-addon-active="1"] #running-overview-panel,
-body[data-addon-active="1"] #dashboard-modular-tools-dock,
-body[data-addon-active="1"] #xeno-ai-dashboard-panel,
-body[data-addon-active="1"] #cluster-pads,
-body[data-addon-active="1"] #mobile-zone-switch,
-body[data-addon-active="1"] #dashboard-platform-tools-button,
-body[data-addon-active="1"] #dashboard-platform-tools,
-body[data-addon-active="1"] #camera-automation-switch,
-body[data-addon-active="1"] #platform-live-camera-switch,
-body[data-addon-active="1"] #camera-model-progress {
+body[data-addon-active="1"][data-addon-hide-classic="1"] #quick-mode-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #room-animation-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #inside-global-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #outside-global-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #running-overview-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #cluster-pads,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #mobile-zone-switch,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #dashboard-modular-tools-dock,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #dashboard-platform-tools-button,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #dashboard-platform-tools,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #platform-live-camera-switch,
+body[data-addon-active="1"][data-addon-hide-xeno="1"] #xeno-ai-dashboard-panel,
+body[data-addon-active="1"][data-addon-hide-camera-fx="1"] #camera-automation-switch,
+body[data-addon-active="1"][data-addon-hide-camera-fx="1"] #camera-model-progress,
+body[data-addon-hide-room-labels="1"] .room-zone-label {
   display: none !important;
 }
 
@@ -8948,6 +8949,34 @@ body[data-addon-active="1"] #camera-model-progress {
   min-width: 0;
 }
 
+.ttb-addon-toggle-btn {
+  transition: background-color var(--rd-t-quick), border-color var(--rd-t-quick), color var(--rd-t-quick);
+}
+
+.ttb-addon-toggle-btn[aria-pressed="true"] {
+  border-color: var(--ttb-toggle-color, var(--c-accent));
+  background: color-mix(in srgb, var(--ttb-toggle-color, var(--c-accent)) 18%, var(--c-surface-2));
+  color: var(--c-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ttb-toggle-color, var(--c-accent)) 35%, transparent);
+}
+
+.ttb-addon-file-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ttb-addon-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .ttb-addon-field {
   display: grid;
   gap: 4px;
@@ -9061,6 +9090,25 @@ body[data-addon-active="1"] #camera-model-progress {
   color: var(--c-text);
 }
 
+.addons-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.addons-panel-head h2 {
+  margin: 0;
+}
+
+.addons-panel-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .addons-list {
   display: grid;
   gap: 10px;
@@ -9103,11 +9151,25 @@ body[data-addon-active="1"] #camera-model-progress {
   min-width: 0;
 }
 
+.addon-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
 .addon-card-title {
   margin: 0;
   font-size: 14.5px;
   font-weight: 650;
   color: var(--c-text);
+}
+
+.addon-version-tag {
+  font-family: var(--rd-font-mono, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--c-text-2);
 }
 
 .addon-card-meta {
@@ -9176,6 +9238,12 @@ body[data-addon-active="1"] #camera-model-progress {
   color: var(--c-info, #38bdf8);
 }
 
+.addon-badge.is-pkg {
+  border-color: color-mix(in srgb, var(--c-text-2) 32%, var(--c-border));
+  background: color-mix(in srgb, var(--c-surface-3, var(--c-surface-2)) 82%, transparent);
+  color: var(--c-text);
+}
+
 .addon-card-desc {
   margin: 0;
   font-size: 12.5px;
@@ -9194,7 +9262,29 @@ body[data-addon-active="1"] #camera-model-progress {
   text-decoration: none;
 }
 
-.dir-obsidian #settings-addons-panel button.rd-btn-primary {
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) :is(button.rd-btn, a.rd-btn) {
+  height: auto;
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: var(--rd-r-sm);
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) :is(button.rd-btn-ghost, a.rd-btn-ghost) {
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+}
+
+@media (hover: hover) {
+  .dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) :is(button.rd-btn-ghost, a.rd-btn-ghost):hover:not(:disabled) {
+    background: var(--c-surface-2);
+    border-color: var(--c-border-str);
+  }
+}
+
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) button.rd-btn-primary {
   background: var(--c-accent);
   border-color: transparent;
   color: var(--c-accent-fg);
@@ -9202,7 +9292,7 @@ body[data-addon-active="1"] #camera-model-progress {
 }
 
 @media (hover: hover) {
-  .dir-obsidian #settings-addons-panel button.rd-btn-primary:hover:not(:disabled) {
+  .dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) button.rd-btn-primary:hover:not(:disabled) {
     background: var(--c-accent);
     color: var(--c-accent-fg);
     border-color: transparent;
@@ -9210,17 +9300,17 @@ body[data-addon-active="1"] #camera-model-progress {
   }
 }
 
-.dir-obsidian #settings-addons-panel button.rd-btn-primary:disabled {
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) button.rd-btn-primary:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }
 
-.addon-card-actions .rd-btn.is-danger {
+.dir-obsidian #settings-addons-panel .addon-card-actions button.rd-btn.is-danger {
   color: var(--c-danger, #ef4444);
   border-color: color-mix(in srgb, var(--c-danger, #ef4444) 40%, var(--c-border));
 }
 
-.addon-card-actions .rd-btn.is-danger.is-armed {
+.dir-obsidian #settings-addons-panel .addon-card-actions button.rd-btn.is-danger.is-armed {
   background: color-mix(in srgb, var(--c-danger, #ef4444) 18%, transparent);
   border-color: var(--c-danger, #ef4444);
 }
@@ -9237,6 +9327,153 @@ body[data-addon-active="1"] #camera-model-progress {
   font-size: 12px;
   color: var(--c-danger, #ef4444);
 }
+
+.addon-custom-dialog {
+  width: min(460px, calc(100vw - 28px));
+}
+
+.addon-custom-dialog-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--c-text-2);
+}
+
+.addon-custom-dialog-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.addon-custom-field {
+  display: grid;
+  gap: 5px;
+  justify-items: stretch;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.addon-custom-field > span {
+  display: block;
+  justify-self: start;
+  text-align: left;
+  color: var(--c-text-2);
+}
+
+.addon-custom-field input,
+.addon-custom-field select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-family: var(--rd-font-body);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.addon-custom-field input:focus,
+.addon-custom-field select:focus {
+  outline: none;
+  border-color: var(--c-accent);
+}
+
+.addon-custom-field select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.addon-custom-dialog-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-text-2);
+}
+
+.addon-custom-dialog-status.is-error {
+  color: var(--c-danger, #ef4444);
+}
+
+.addon-local-path-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.addon-local-path-row input {
+  flex: 1 1 auto;
+}
+
+.addon-local-path-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.addon-local-path-meta {
+  font-family: var(--rd-font-mono, monospace);
+  font-size: 11px;
+  color: var(--c-text-2);
+  word-break: break-all;
+}
+
+.addon-install-progress {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--rd-r-sm);
+  background: var(--c-surface);
+}
+
+.addon-install-progress[hidden] {
+  display: none;
+}
+
+.addon-install-progress-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.addon-install-progress-label {
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.addon-install-progress-detail {
+  font-family: var(--rd-font-mono, monospace);
+  font-size: 11px;
+  color: var(--c-text-2);
+}
+
+.addon-install-progress progress {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: var(--rd-r-pill);
+  overflow: hidden;
+  accent-color: var(--c-accent);
+  background: var(--c-surface-2);
+}
+
+.addon-models-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--c-text-2);
+}
+
+.addon-models-note.is-missing {
+  color: var(--c-warn, #f59e0b);
+}
+
 
 /* Mr. Jack companion panel */
 #mr-jack-panel h3 {

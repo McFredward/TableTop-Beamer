@@ -10,6 +10,29 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.4.0] — 2026-12-30
+
+### Added
+
+- **Community Add-ons & Board-First Add-on SDK (`v1.1.0`).** Install community-built games directly under **Settings → Add-ons** and select them natively from the **Boards** dropdown inside TableTop Beamer's unified shell, top bar, Obsidian Dark/Light themes, and `/ssr` projector pipeline:
+  - **Zero-SDK Board Package Add-ons:** Standard board games exported via **Settings → Board → Export Board (`.zip`)** can be hosted directly in a GitHub repository and installed/hot-updated with zero executable code and no server restart.
+  - **Full Add-on SDK (`v1.1.0`) for custom games (`docs/addon-sdk.md`):** Supports printed-board companions (`board.rooms`, `board.clusters`, `board.imageSrc`, `board.hideRoomLabels`, `hasCustomStage: false`), calibrated mesh-warped 2D canvas overlays (`sdk.canvas.registerOverlay`) and unwarped `/ssr` projector HUDs (`sdk.canvas.registerHud`), tap-on-board hit-testing (`sdk.surface.onTap` / `refresh`), synchronized `boardState` and actions (`sdk.state` / `sdk.invokeAction`), sandboxed persistent storage (`hostApi.storage` in `extensions/<id>-data/`), SSE hubs (`createSseHub` / `sdk.events`), audio & TTS (`sdk.audio` / `POST /api/platform/tts/speak`), shared 6-provider AI settings tabs (`settings.ai` / `hostApi.ai` / `sdk.ai`), single `/output/` live camera feeds with full-table rectification and live FPS controls (`sdk.camera`), and a top-bar toggle switch (`sdk.setTopSwitch`).
+  - **Declarative GitHub Release ML models:** SDK add-ons can declare model weights hosted on GitHub Releases (`models: [...]`) with automatic streaming download, SHA-256 verification, live `% / MB` progress bars in the UI, and smart caching across code updates.
+  - **Automatic `main`-branch version updates & local developer tools:** Tracks author-chosen `version` strings on `main` (non-blocking offline startup checks + startup update dialog), plus **+ Add from GitHub** and **+ Local folder** (Git repo + branch picker with safe non-destructive **Remove** that never deletes local developer folders) and CLI validation via `scripts/validate-addon.mjs`.
+- **Native V4L2 zero-decode MJPG camera uploader for Raspberry Pi & Linux (`scripts/v4l2-camera-uploader.py`).** Eliminates periodic Pi animation hitches via CPU `OffscreenCanvas` compositing, exact post-`DQBUF` 10/15fps live pacing, clean `EBUSY` handoff on FPS/resolution switches, and a UVC settle delay + first-frame watchdog for reliable 4K auto-calibration.
+
+### Changed
+
+- **Unified multi-provider AI login & clearer guardrails.** Google Antigravity sign-in now uses `agy login --no-browser` with an OAuth link/code flow, existing signed-in CLIs (`agy`, `claude`, `codex`) are shared immediately across Xeno AI and Add-ons, unauthenticated subscription CLIs fail fast instead of hanging, and AI toggle switches disable with an explicit reason until a provider is configured.
+- **Granular panel & fullscreen layout for add-on boards.** Add-on board descriptors (`hideClassicBoardPanels`, `hideWargameDock`, `hideXenoAiPanel`, `hideCameraEffectsSwitch`, `showPlatformFeatures`, `hideRoomLabels`) now apply individually rather than hiding all core panels unconditionally, and fullscreen mode keeps the top bar clean for add-on stages.
+
+### Fixed
+
+- **Nemesis: Lockdown Board B power sections.** Removed the unpowered upper Mars surface buildings (`001`–`004` and `005`–`008`, including their corridors) from the `S01` and `S03` clusters so both manual cluster controls and automatic `facility-power-light` camera triggers only illuminate the three underground powered sections (`S01`, `S02`, `S03`).
+- **Auto-calibration & startup edge cases.** Fixed auto-calibration peer checks while the native V4L2 camera uploader is active, eliminated a startup TDZ error when loading runtime platform state, deduplicated concurrent add-on mounts during board switches, and removed an accidental duplicate dialog block in the `/ssr` add-on output host.
+
+---
+
 ## [2.3.1] — 2026-12-28
 
 ### Added

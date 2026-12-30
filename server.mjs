@@ -37,7 +37,9 @@ import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
 import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/domain/platform-board.js";
 import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
+import { readDisabledDeveloperAddonIds } from "./src/server/extension-catalog.mjs";
 import { createExtensionInstaller } from "./src/server/extension-installer.mjs";
+import { BOARD_PACKAGE_STATE_FILE, createBoardPackageAddonAdapter } from "./src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
 import { mrJackExtension } from "./src/server/extensions/mr-jack.mjs";
 import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
@@ -307,18 +309,36 @@ platformExtensionHost = createPlatformExtensionHost({
   getBoard: (boardId) => readConfiguredBoard(boardId),
   getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
   extensionsDir: path.join(ROOT_DIR, "extensions"),
+  isExtensionDisabled: (extId) => readDisabledDeveloperAddonIds(path.join(ROOT_DIR, "config", "extensions.local.json")).includes(String(extId || "").toLowerCase()),
   hostHelpers: { resolveCliBinary, extractJsonFromText },
+});
+const boardPackageAddonAdapter = createBoardPackageAddonAdapter({
+  rootDir: ROOT_DIR,
+  boardStorageDir: path.join(ROOT_DIR, "config", "boards"),
+  boardAssetsDir: path.join(ROOT_DIR, "config", "boards", "assets"),
+  resourcesDir: path.join(ROOT_DIR, "resources"),
+  normalizeBoardDefinition: (incoming, opts) => normalizeBoardDefinition(incoming, opts),
+  migratePlayAreaProfile: (incoming) => playAreaLayout.migratePlayAreaProfile(incoming),
+  playAreaLayoutVersion: playAreaLayout.PLAY_AREA_LAYOUT_VERSION,
+  sanitizeBoardFileName: (id) => sanitizeBoardFileName(id),
+  editProjectionProfiles: (fn) => editProjectionProfiles(fn),
+  saveProjectionProfilesRaw: (all) => saveProjectionProfilesRaw(all),
+  speechAssetForLanguage,
+  isBuiltinBoardId: (id) => BUILTIN_BOARD_IDS.has(id),
+  isSdkBoardId: (id) => Boolean(platformExtensionHost.getExtensionBoard?.(id)),
 });
 const extensionInstaller = createExtensionInstaller({
   rootDir: ROOT_DIR,
   extensionsDir: path.join(ROOT_DIR, "extensions"),
   extensionHost: platformExtensionHost,
+  boardPackageAdapter: boardPackageAddonAdapter,
 });
 platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
 platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
 platformExtensionHost.register({ ...mrJackExtension, builtin: true });
 void platformExtensionHost.discoverDirectory().then(() => {
   syncCameraStreamModeForBoard();
+  extensionInstaller.triggerBackgroundUpdateCheck?.();
 }).catch(() => {});
 
 function getPlatformActiveBoardId() {
@@ -5701,6 +5721,14 @@ async function handleBoardDelete(req, res) {
   try {
     const raw = await readFile(targetPath, "utf8");
     const parsedBoard = JSON.parse(raw);
+    const addonPkgId = typeof parsedBoard?.addonPackageId === "string" ? parsedBoard.addonPackageId.trim() : "";
+    if (addonPkgId && /^[a-z0-9][a-z0-9-]{0,63}$/.test(addonPkgId)) {
+      const statePath = path.join(ROOT_DIR, "extensions", addonPkgId, BOARD_PACKAGE_STATE_FILE);
+      if (await pathExists(statePath)) {
+        sendJson(res, 409, { error: "Remove this add-on board under Settings -> Add-ons.", code: "DELETE_ADDON_FORBIDDEN", boardId });
+        return;
+      }
+    }
     const metadata = parsedBoard?.board?.metadata;
     const imageSrc = String(metadata?.imageSrc || "").trim();
     if (imageSrc.startsWith("/config/boards/assets/")) {
@@ -7569,6 +7597,7 @@ const server = createServer(async (req, res) => {
       // files live at their canonical paths inside the archive.
       const manifest = {
         schema: BOARD_PACKAGE_SCHEMA,
+        version: normalizeNonEmptyString(board?.metadata?.version) || "1.0.0",
         exportedAt: new Date().toISOString(),
         boardId,
         // Phase 29 D-07: filter the outgoing board payload to LIVE fields only.

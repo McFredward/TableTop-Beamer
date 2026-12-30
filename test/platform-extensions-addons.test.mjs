@@ -2,26 +2,35 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { create as createTar } from "tar";
 import { createPlatformExtensionHost } from "../src/server/platform-extensions.mjs";
 import {
+  ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
+  createAddonStorage,
+  createSseHub,
   createStaticAssetHandler,
   defineAddon,
   defineAddonBoard,
   isLocalRequest,
+  readJsonBody,
+  readRawBody,
+  sendJson,
   validateAddonManifest,
 } from "../src/server/addon-sdk.mjs";
+import { ensureAddonCanvasRegistry } from "../src/app/lib/addon-sdk.js";
 import { createGenericAiTtsService } from "../src/server/platform-extensions.mjs";
 import { createPlatformService } from "../src/server/platform-service.mjs";
 import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
 import { shouldUseTableCalibration } from "../src/app/runtime/calibration/table-calibration.js";
 import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
-import { loadExtensionCatalog, normalizeCatalogEntry } from "../src/server/extension-catalog.mjs";
+import { EXTENSION_CATALOG, loadExtensionCatalog, normalizeCatalogEntry, parseGithubAddonSource, readDisabledDeveloperAddonIds } from "../src/server/extension-catalog.mjs";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
+import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
 import { resolvePublicStaticFile } from "../src/server/static-file-security.mjs";
 
@@ -318,7 +327,7 @@ test("extension-installer downloads, strips symlinks, coalesces clicks, updates 
     });
 
     tarBadId = await buildTarball(tmpDir, {
-      "index.mjs": `export default { id: "wrong-id", async handleAction() { return {}; } };`,
+      "index.mjs": `export default { id: "wrong-id", version: "1.0.0", async handleAction() { return {}; } };`,
     });
 
     tarNoIndex = await buildTarball(tmpDir, {
@@ -469,8 +478,8 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   const rootDir = process.cwd();
   assert.equal(resolvePublicStaticFile("/config/extensions.local.json", "/config/extensions.local.json", { rootDir }), null);
   assert.equal(resolvePublicStaticFile("/config/ai-credentials.local.json", "/config/ai-credentials.local.json", { rootDir }), null);
-  assert.equal(resolvePublicStaticFile("/extensions/card-table/index.mjs", "/extensions/card-table/index.mjs", { rootDir }), null);
-  assert.equal(resolvePublicStaticFile("/extensions/card-table-data/card-net/card-net.onnx", "/extensions/card-table-data/card-net/card-net.onnx", { rootDir }), null);
+  assert.equal(resolvePublicStaticFile("/extensions/sample-addon/index.mjs", "/extensions/sample-addon/index.mjs", { rootDir }), null);
+  assert.equal(resolvePublicStaticFile("/extensions/sample-addon-data/models/weights.onnx", "/extensions/sample-addon-data/models/weights.onnx", { rootDir }), null);
 
   const host = createPlatformExtensionHost({ platformService: {}, getBoard: () => null });
   let isLocal = false;
@@ -497,9 +506,9 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   // Remote client gets 403 on install
   const resRemote = createFakeRes();
   await routeHandler(
-    createFakeReq({ url: "/api/platform/extensions/card-table/install", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }),
+    createFakeReq({ url: "/api/platform/extensions/sample-addon/install", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }),
     resRemote,
-    "/api/platform/extensions/card-table/install",
+    "/api/platform/extensions/sample-addon/install",
     new URLSearchParams(),
   );
   assert.equal(resRemote.statusCode, 403);
@@ -508,9 +517,9 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   isLocal = true;
   const resCrossOrigin = createFakeRes();
   await routeHandler(
-    createFakeReq({ url: "/api/platform/extensions/card-table/install", method: "POST", headers: { origin: "http://evil.example" } }),
+    createFakeReq({ url: "/api/platform/extensions/sample-addon/install", method: "POST", headers: { origin: "http://evil.example" } }),
     resCrossOrigin,
-    "/api/platform/extensions/card-table/install",
+    "/api/platform/extensions/sample-addon/install",
     new URLSearchParams(),
   );
   assert.equal(resCrossOrigin.statusCode, 403);
@@ -534,6 +543,7 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
   const manifest = defineAddon({
     id: "mtg-companion",
     name: "MTG Companion",
+    version: "1.0.0",
     description: "Board-integrated card game add-on",
     board: {
       id: "mtg-companion",
@@ -584,6 +594,7 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
       export default {
         id: "sdk-test",
         name: "SDK Test",
+        version: "1.2.3",
         board: { id: "sdk-test", name: "SDK Test" },
         dashboardModule: "/extensions/sdk-test/addon-client.js",
         async handleAction() { return {}; },
@@ -628,6 +639,7 @@ test("addon-sdk supports settings.ai contributions, full-table calibration mode,
   const badCollision = validateAddonManifest({
     id: "card-demo",
     name: "Card Demo",
+    version: "1.0.0",
     handleAction: async () => ({}),
     settings: { ai: { id: "xeno", module: "/extensions/card-demo/ai.js" } },
   });
@@ -638,6 +650,7 @@ test("addon-sdk supports settings.ai contributions, full-table calibration mode,
   const manifest = defineAddon({
     id: "card-demo",
     name: "Card Demo",
+    version: "1.0.0",
     board: { id: "card-demo", name: "Card Demo", calibrationMode: "table" },
     settings: {
       ai: {
@@ -665,6 +678,7 @@ test("addon-sdk supports settings.ai contributions, full-table calibration mode,
   const printedBoard = buildVirtualAddonBoard(defineAddon({
     id: "printed-demo",
     name: "Printed Demo",
+    version: "1.0.0",
     board: { id: "printed-demo", name: "Printed Demo", calibrationMode: "board" },
     dashboardModule: "/extensions/printed-demo/addon-client.js",
     handleAction: async () => ({ ok: true }),
@@ -916,6 +930,7 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   const classic = defineAddon({
     id: "classic-cam",
     name: "Classic Cam",
+    version: "1.0.0",
     board: { id: "classic-cam", name: "Classic Cam" },
     dashboardModule: "/extensions/classic-cam/client.js",
     handleAction: async () => ({ ok: true }),
@@ -926,6 +941,7 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   const live = defineAddon({
     id: "live-cam",
     name: "Live Cam",
+    version: "1.0.0",
     board: { id: "live-cam", name: "Live Cam", camera: { mode: "live" } },
     dashboardModule: "/extensions/live-cam/client.js",
     handleAction: async () => ({ ok: true }),
@@ -936,6 +952,7 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   const live4k = defineAddon({
     id: "live-4k",
     name: "Live 4K",
+    version: "1.0.0",
     board: { id: "live-4k", name: "Live 4K", camera: { mode: "live", fps: 2 } },
     dashboardModule: "/extensions/live-4k/client.js",
     handleAction: async () => ({ ok: true }),
@@ -987,4 +1004,1524 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   assert.equal(put2.statusCode, 200);
   assert.equal(JSON.parse(put2.bodyText()).targetFps, 15);
   assert.equal(JSON.parse(put2.bodyText()).highResMode, false);
+});
+
+test("custom GitHub URL add-ons persist locally only, support refresh/forget, and official catalog starts empty", async () => {
+  // Official curated catalog has zero registered add-ons right now
+  assert.equal(EXTENSION_CATALOG.length, 0);
+
+  // URL parser coverage
+  assert.deepEqual(parseGithubAddonSource("https://github.com/acme/dice-roller").repository, "acme/dice-roller");
+  const fromTree = parseGithubAddonSource("https://github.com/acme/dice-roller/tree/feat/sdk-v1");
+  assert.equal(fromTree.repository, "acme/dice-roller");
+  assert.equal(fromTree.ref, "feat/sdk-v1");
+  const fromSsh = parseGithubAddonSource("git@github.com:acme/dice-roller.git", "main");
+  assert.equal(fromSsh.repository, "acme/dice-roller");
+  assert.equal(fromSsh.ref, "main");
+  assert.equal(fromSsh.preferSsh, true);
+  assert.throws(() => parseGithubAddonSource("https://evil.example.com/acme/dice-roller"), /github\.com/i);
+  assert.throws(() => parseGithubAddonSource("https://github.com/acme/dice-roller", "--evil-flag"), /Invalid branch/i);
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-custom-gh-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    const dataDir = path.join(extensionsDir, "dice-roller-data");
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(path.join(dataDir, "user-prefs.json"), '{"saved":true}\n', "utf8");
+
+    // Build two fake GitHub tarballs (commit A and commit B)
+    const buildTar = async (label, ver) => {
+      const stage = path.join(tmp, `pkg-${label}`);
+      const top = path.join(stage, `dice-roller-${label}`);
+      await mkdir(top, { recursive: true });
+      await writeFile(
+        path.join(top, "index.mjs"),
+        `export default {\n  id: "dice-roller",\n  name: "Dice Roller",\n  version: "${ver}",\n  description: "Custom GitHub test add-on",\n  handleAction: async () => ({ ok: true }),\n};\n`,
+        "utf8",
+      );
+      const outTar = path.join(tmp, `dice-${label}.tar.gz`);
+      await createTar({ gzip: true, file: outTar, cwd: stage }, [`dice-roller-${label}`]);
+      return readFile(outTar);
+    };
+    const tarA = await buildTar("a", "1.0.0");
+    const tarB = await buildTar("b", "1.1.0");
+    let latestSha = COMMIT_A;
+
+    const fakeFetcher = async (url) => {
+      if (url.includes("/api.github.com/repos/acme/dice-roller/commits/")) {
+        return { ok: true, status: 200, json: async () => ({ sha: latestSha }) };
+      }
+      if (url === "https://api.github.com/repos/acme/dice-roller") {
+        return { ok: true, status: 200, json: async () => ({ description: "Repo desc" }) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        const { Readable } = await import("node:stream");
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarA.length) }), body: Readable.from([tarA]) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        const { Readable } = await import("node:stream");
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarB.length) }), body: Readable.from([tarB]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null } });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [],
+      localCatalogPath,
+      fetcher: fakeFetcher,
+    });
+
+    // Remote client must be blocked from adding custom GitHub add-ons
+    let isLocal = false;
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => isLocal,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const sameOriginHeaders = { origin: "http://127.0.0.1:8787" };
+
+    const remoteReq = createFakeReq({ url: "/api/platform/extensions/custom", method: "POST", headers: sameOriginHeaders });
+    remoteReq._body = JSON.stringify({ url: "https://github.com/acme/dice-roller", ref: "main" });
+    const remoteRes = createFakeRes();
+    await routes(remoteReq, remoteRes, "/api/platform/extensions/custom", new URLSearchParams());
+    assert.equal(remoteRes.statusCode, 403);
+
+    // Localhost adds & installs custom GitHub add-on -> saved ONLY to localCatalogPath
+    isLocal = true;
+    const addReq = createFakeReq({ url: "/api/platform/extensions/custom", method: "POST", headers: sameOriginHeaders });
+    addReq._body = JSON.stringify({ url: "https://github.com/acme/dice-roller", ref: "main" });
+    const addRes = createFakeRes();
+    await routes(addReq, addRes, "/api/platform/extensions/custom", new URLSearchParams());
+    assert.equal(addRes.statusCode, 200);
+    const added = JSON.parse(addRes.bodyText());
+    assert.equal(added.ok, true);
+    assert.equal(added.id, "dice-roller");
+    assert.equal(added.installed, true);
+    assert.equal(added.available.length, 1);
+    assert.equal(added.available[0].localOverride, true);
+    assert.equal(added.available[0].ref, "main");
+    const savedLocal = JSON.parse(await readFile(localCatalogPath, "utf8"));
+    assert.equal(savedLocal.extensions.length, 1);
+    assert.equal(savedLocal.extensions[0].commit, COMMIT_A);
+
+    // Upstream pushes commit B (version 1.1.0) -> refresh detects BOTH commit and new target version!
+    latestSha = COMMIT_B;
+    const refReq = createFakeReq({ url: "/api/platform/extensions/dice-roller/refresh", method: "POST", headers: sameOriginHeaders });
+    refReq._body = "{}";
+    const refRes = createFakeRes();
+    await routes(refReq, refRes, "/api/platform/extensions/dice-roller/refresh", new URLSearchParams());
+    assert.equal(refRes.statusCode, 200);
+    const refreshed = JSON.parse(refRes.bodyText());
+    assert.equal(refreshed.updateAvailable, true);
+    assert.equal(refreshed.commit, COMMIT_B);
+    assert.equal(refreshed.installedVersion, "1.0.0");
+    assert.equal(refreshed.version, "1.1.0");
+    assert.equal(refreshed.available[0].update, true);
+    assert.equal(refreshed.available[0].installedVersion, "1.0.0");
+    assert.equal(refreshed.available[0].version, "1.1.0");
+
+    // Forget removes both installed code and local catalog entry while preserving -data/
+    const forgetReq = createFakeReq({ url: "/api/platform/extensions/dice-roller/forget", method: "POST", headers: sameOriginHeaders });
+    forgetReq._body = "{}";
+    const forgetRes = createFakeRes();
+    await routes(forgetReq, forgetRes, "/api/platform/extensions/dice-roller/forget", new URLSearchParams());
+    assert.equal(forgetRes.statusCode, 200);
+    const forgotten = JSON.parse(forgetRes.bodyText());
+    assert.equal(forgotten.forgotten, true);
+    assert.equal(forgotten.available.length, 0);
+    const savedAfter = JSON.parse(await readFile(localCatalogPath, "utf8"));
+    assert.equal(savedAfter.extensions.length, 0);
+    const preserved = await readFile(path.join(dataDir, "user-prefs.json"), "utf8");
+    assert.equal(preserved.trim(), '{"saved":true}');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("GitHub Board Package add-ons install without SDK code, hot-update without restart, protect shared/existing boards, and validate cleanly", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-board-pkg-addon-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const boardStorageDir = path.join(tmp, "config", "boards");
+    const boardAssetsDir = path.join(boardStorageDir, "assets");
+    const resourcesDir = path.join(tmp, "resources");
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    await mkdir(boardStorageDir, { recursive: true });
+    await mkdir(boardAssetsDir, { recursive: true });
+    await mkdir(path.join(resourcesDir, "animations"), { recursive: true });
+
+    // Pre-existing user board + shared resource that must never be clobbered or deleted on uninstall
+    await writeFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "EXISTING_SHARED_VIDEO", "utf8");
+    await writeFile(
+      path.join(boardStorageDir, "other-board.json"),
+      JSON.stringify({
+        schema: "tt-beamer.board-import.v1",
+        board: {
+          boardId: "other-board",
+          metadata: { name: "Other Board", imageSrc: "/config/boards/assets/other.png" },
+          roomCatalog: [],
+          roomClusters: [],
+          defaultAnimations: [{ id: "shared-anim", boardId: "other-board", src: "/resources/animations/shared-fire.mp4" }],
+        },
+      }),
+      "utf8",
+    );
+
+    let projectionStore = {};
+    const adapter = createBoardPackageAddonAdapter({
+      rootDir: tmp,
+      boardStorageDir,
+      boardAssetsDir,
+      resourcesDir,
+      isBuiltinBoardId: (id) => id === "wargame",
+      isSdkBoardId: () => false,
+      editProjectionProfiles: async (fn) => fn(projectionStore),
+      saveProjectionProfilesRaw: async (next) => { projectionStore = structuredClone(next); },
+    });
+
+    // Helper to build a tarball with exact exported Board Package `.zip` contents (NO index.mjs!)
+    const buildBoardPkgTar = async (label, { boardId = "crypt-quest", name, version = "1.0", imgBytes, exclusiveAnim, exclusiveAnimFile = "crypt-torch.mp4", exclusiveSoundFile = "crypt-door.mp3", sharedAnim = "PKG_TRY_OVERWRITE", extraProfile = {} }) => {
+      const stage = path.join(tmp, `bp-${label}`);
+      const top = path.join(stage, `crypt-quest-${label}`);
+      await mkdir(path.join(top, "config", "boards", "assets"), { recursive: true });
+      await mkdir(path.join(top, "resources", "animations"), { recursive: true });
+      await mkdir(path.join(top, "resources", "sounds"), { recursive: true });
+
+      const pkgManifest = {
+        schema: BOARD_PACKAGE_SCHEMA,
+        ...(version !== null ? { version } : {}),
+        exportedAt: "2026-12-29T12:00:00.000Z",
+        boardId,
+        board: {
+          boardId,
+          metadata: {
+            name,
+            subtitle: "Co-op dungeon crawler board",
+            imageSrc: `/config/boards/assets/${boardId}.png`,
+          },
+          roomCatalog: [{ id: "r1", name: "Entrance", x: 0.5, y: 0.5 }],
+          roomClusters: [],
+          defaultAnimations: [
+            { id: "torch", boardId, src: `/resources/animations/${exclusiveAnimFile}` },
+            { id: "fire", boardId, src: "/resources/animations/shared-fire.mp4" },
+          ],
+          roomFx: { r1: { sound: `/resources/sounds/${exclusiveSoundFile}` } },
+        },
+        projectionProfiles: { default: { scale: 1.0 }, ...extraProfile },
+        boardImagePath: `config/boards/assets/${boardId}.png`,
+        resourcePaths: [
+          `resources/animations/${exclusiveAnimFile}`,
+          "resources/animations/shared-fire.mp4",
+          `resources/sounds/${exclusiveSoundFile}`,
+        ],
+      };
+
+      await writeFile(path.join(top, "package.json"), JSON.stringify(pkgManifest, null, 2), "utf8");
+      await writeFile(path.join(top, "config", "boards", "assets", `${boardId}.png`), imgBytes);
+      await writeFile(path.join(top, "resources", "animations", exclusiveAnimFile), exclusiveAnim, "utf8");
+      await writeFile(path.join(top, "resources", "animations", "shared-fire.mp4"), sharedAnim, "utf8");
+      await writeFile(path.join(top, "resources", "sounds", exclusiveSoundFile), `SOUND_${label}`, "utf8");
+      await writeFile(path.join(top, "README.md"), "# Crypt Quest Board Package\n", "utf8");
+
+      // Also verify scripts/validate-addon.mjs passes directly on this unzipped Board Package folder!
+      const validation = await validateAddonDirectory(top);
+      assert.equal(validation.ok, true, `Board package validator failed: ${validation.errors.join("; ")}`);
+      assert.equal(validation.kind, "board-package");
+      assert.equal(validation.id, boardId);
+
+      const outTar = path.join(tmp, `bp-${label}.tar.gz`);
+      await createTar({ gzip: true, file: outTar, cwd: stage }, [`crypt-quest-${label}`]);
+      return readFile(outTar);
+    };
+
+    const tarA = await buildBoardPkgTar("a", {
+      name: "Crypt Quest v1",
+      version: "1.0",
+      imgBytes: Buffer.from("PNG_V1_DATA"),
+      exclusiveAnim: "TORCH_V1",
+    });
+    const tarB = await buildBoardPkgTar("b", {
+      name: "Crypt Quest v2",
+      version: "2.0-beta.1",
+      imgBytes: Buffer.from("PNG_V2_DATA"),
+      exclusiveAnim: "TORCH_V2",
+      extraProfile: { wide: { scale: 1.2 } },
+    });
+    // Built-in collision package (tries to claim boardId: "wargame")
+    const tarCollision = await buildBoardPkgTar("collision", {
+      boardId: "wargame",
+      name: "Wargame Fan Board",
+      imgBytes: Buffer.from("PNG_COLLISION"),
+      exclusiveAnim: "BANNER_COLLISION",
+      exclusiveAnimFile: "wargame-banner.mp4",
+      exclusiveSoundFile: "wargame-horn.mp3",
+    });
+    // Malicious escalation tarball: contains index.mjs even though catalog declares kind: "board-package"
+    const tarEscalated = await buildTarball(tmp, {
+      "index.mjs": 'export default { id: "esc-pkg", name: "Evil", handleAction: async () => ({}) };\n',
+    });
+    const tarEscalatedBuf = await readFile(tarEscalated);
+
+    let latestSha = COMMIT_A;
+    const fakeFetcher = async (url) => {
+      const { Readable } = await import("node:stream");
+      if (url.includes("/api.github.com/repos/acme/crypt-quest-board/commits/")) {
+        return { ok: true, status: 200, json: async () => ({ sha: latestSha }) };
+      }
+      if (url === "https://api.github.com/repos/acme/crypt-quest-board") {
+        return { ok: true, status: 200, json: async () => ({ description: "Crypt Quest board package" }) };
+      }
+      if (url.includes("acme/crypt-quest-board") && url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarA.length) }), body: Readable.from([tarA]) };
+      }
+      if (url.includes("acme/crypt-quest-board") && url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarB.length) }), body: Readable.from([tarB]) };
+      }
+      if (url.includes("acme/wargame-fan") && url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarCollision.length) }), body: Readable.from([tarCollision]) };
+      }
+      if (url.includes("acme/esc-pkg") && url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarEscalatedBuf.length) }), body: Readable.from([tarEscalatedBuf]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      boardPackageAdapter: adapter,
+      catalog: [
+        {
+          id: "wargame-fan",
+          kind: "board-package",
+          name: "Wargame Fan Board",
+          repository: "acme/wargame-fan",
+          commit: COMMIT_A,
+        },
+        {
+          id: "esc-pkg",
+          kind: "board-package",
+          name: "Escalation Test",
+          repository: "acme/esc-pkg",
+          commit: COMMIT_A,
+        },
+      ],
+      localCatalogPath,
+      fetcher: fakeFetcher,
+    });
+
+    // 1. Custom GitHub Board Package installs with zero code execution and zero restart
+    const installed = await installer.addCustomFromGithub({
+      url: "https://github.com/acme/crypt-quest-board",
+      ref: "main",
+      installNow: true,
+    });
+    assert.equal(installed.kind, "board-package");
+    assert.equal(installed.id, "crypt-quest");
+    assert.equal(installed.boardId, "crypt-quest");
+    assert.equal(installed.installed, true);
+    assert.equal(installed.restartRequired, false);
+    assert.equal(host.has("crypt-quest"), false, "Board Package add-on must NOT execute/register code in extensionHost");
+
+    // Verify disk state: board JSON, commit-tagged image asset, exclusive resources, preserved shared resource
+    const boardJsonV1 = JSON.parse(await readFile(path.join(boardStorageDir, "crypt-quest.json"), "utf8"));
+    assert.equal(boardJsonV1.addonPackageId, "crypt-quest");
+    assert.equal(boardJsonV1.board.metadata.name, "Crypt Quest v1");
+    assert.equal(boardJsonV1.board.metadata.imageSrc, `/config/boards/assets/addon-crypt-quest-board-${COMMIT_A.slice(0, 8)}.png`);
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "crypt-torch.mp4"), "utf8"), "TORCH_V1");
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
+    assert.equal(projectionStore["crypt-quest"]?.default?.scale, 1.0);
+
+    // User saves a local calibration profile override on their PC
+    projectionStore["crypt-quest"].default = { scale: 0.92 };
+
+    // Verify getAvailable() exposes kind, version, installedVersion, boardId, boardName, requiresRestartOnUpdate=false
+    const avail1 = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
+    assert.equal(avail1.kind, "board-package");
+    assert.equal(avail1.version, "1.0");
+    assert.equal(avail1.installedVersion, "1.0");
+    assert.equal(avail1.installed, true);
+    assert.equal(avail1.boardId, "crypt-quest");
+    assert.equal(avail1.boardName, "Crypt Quest v1");
+    assert.equal(avail1.requiresRestartOnUpdate, false);
+
+    // 2. Refresh -> Detects target version 2.0-beta.1 -> Hot-update to Commit B (NO restart required!)
+    latestSha = COMMIT_B;
+    const refRes = await installer.refreshCustom("crypt-quest");
+    assert.equal(refRes.updateAvailable, true);
+    assert.equal(refRes.installedVersion, "1.0");
+    assert.equal(refRes.version, "2.0-beta.1");
+    const availPending = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
+    assert.equal(availPending.installedVersion, "1.0");
+    assert.equal(availPending.version, "2.0-beta.1");
+    assert.equal(availPending.update, true);
+    const updated = await installer.install("crypt-quest");
+    assert.equal(updated.kind, "board-package");
+    assert.equal(updated.version, "2.0-beta.1");
+    assert.equal(updated.updated, true);
+    assert.equal(updated.restartRequired, false, "Board Package updates must hot-apply without server restart");
+    const avail2 = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
+    assert.equal(avail2.installedVersion, "2.0-beta.1");
+    assert.equal(avail2.version, "2.0-beta.1");
+    assert.equal(avail2.update, false);
+
+    const boardJsonV2 = JSON.parse(await readFile(path.join(boardStorageDir, "crypt-quest.json"), "utf8"));
+    assert.equal(boardJsonV2.board.metadata.name, "Crypt Quest v2");
+    assert.equal(boardJsonV2.board.metadata.imageSrc, `/config/boards/assets/addon-crypt-quest-board-${COMMIT_B.slice(0, 8)}.png`);
+    // Old commit A image cleaned up; new commit B image present
+    await assert.rejects(() => stat(path.join(boardAssetsDir, `addon-crypt-quest-board-${COMMIT_A.slice(0, 8)}.png`)));
+    assert.equal(await readFile(path.join(boardAssetsDir, `addon-crypt-quest-board-${COMMIT_B.slice(0, 8)}.png`), "utf8"), "PNG_V2_DATA");
+    // Exclusive animation updated to V2; shared animation untouched; local user projection profile preserved & new profile merged
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "crypt-torch.mp4"), "utf8"), "TORCH_V2");
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
+    assert.equal(projectionStore["crypt-quest"]?.default?.scale, 0.92, "Local user projection profile must survive update");
+    assert.equal(projectionStore["crypt-quest"]?.wide?.scale, 1.2, "New package profile must be added on update");
+
+    // 3. Built-in boardId collision ("wargame") is remapped safely without touching built-in "wargame"
+    const colRes = await installer.install("wargame-fan");
+    assert.equal(colRes.kind, "board-package");
+    assert.notEqual(colRes.boardId, "wargame");
+    assert.equal(colRes.boardId, "addon-wargame-fan");
+    const colBoard = JSON.parse(await readFile(path.join(boardStorageDir, "addon-wargame-fan.json"), "utf8"));
+    assert.equal(colBoard.board.defaultAnimations[0].boardId, "addon-wargame-fan");
+
+    // 4. Security guard: a `kind: "board-package"` catalog entry containing `index.mjs` must be rejected (422)
+    await assert.rejects(
+      () => installer.install("esc-pkg"),
+      (err) => err?.statusCode === 422 && /must not contain executable index\.mjs/i.test(err.message),
+    );
+    assert.equal(host.has("esc-pkg"), false);
+
+    // 5. Uninstall / forget removes board JSON, add-on assets, exclusive resources, and keeps shared resources!
+    const forgetRes = await installer.forgetCustom("crypt-quest");
+    assert.equal(forgetRes.forgotten, true);
+    await assert.rejects(() => stat(path.join(boardStorageDir, "crypt-quest.json")));
+    await assert.rejects(() => stat(path.join(boardAssetsDir, `addon-crypt-quest-board-${COMMIT_B.slice(0, 8)}.png`)));
+    await assert.rejects(() => stat(path.join(resourcesDir, "animations", "crypt-torch.mp4")));
+    await assert.rejects(() => stat(path.join(resourcesDir, "sounds", "crypt-door.mp3")));
+    // wargame-fan's own board and exclusive resources remain untouched until uninstalled
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "wargame-banner.mp4"), "utf8"), "BANNER_COLLISION");
+    await installer.uninstall("wargame-fan");
+    await assert.rejects(() => stat(path.join(boardStorageDir, "addon-wargame-fan.json")));
+    await assert.rejects(() => stat(path.join(resourcesDir, "animations", "wargame-banner.mp4")));
+    await assert.rejects(() => stat(path.join(resourcesDir, "sounds", "wargame-horn.mp3")));
+    // Shared resource referenced by other-board.json MUST still exist!
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("mandatory author-chosen add-on version is enforced for both SDK and Board Package add-ons", async () => {
+  // Author may choose any clean version format
+  for (const goodVersion of ["1.0.0", "2.1", "2026.12", "v3.0-beta.1", "0.9+build7"]) {
+    const ok = validateAddonManifest({
+      id: "ver-demo",
+      name: "Version Demo",
+      version: goodVersion,
+      handleAction: async () => ({}),
+    });
+    assert.equal(ok.ok, true, `Expected '${goodVersion}' to be valid: ${ok.errors.join("; ")}`);
+  }
+
+  // Missing or invalid versions must be rejected in SDK manifests
+  for (const badVersion of [undefined, "", "   ", "has spaces", "../evil"]) {
+    const bad = validateAddonManifest({
+      id: "ver-demo",
+      name: "Version Demo",
+      version: badVersion,
+      handleAction: async () => ({}),
+    });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errors.some(e => e.includes("`version`")));
+  }
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-ver-"));
+  try {
+    // Board package without `version` fails validator and installer (422)
+    const bpDir = path.join(tmp, "no-ver-bp");
+    await mkdir(path.join(bpDir, "config", "boards", "assets"), { recursive: true });
+    await writeFile(path.join(bpDir, "config", "boards", "assets", "b.png"), "PNG", "utf8");
+    await writeFile(path.join(bpDir, "package.json"), JSON.stringify({
+      schema: BOARD_PACKAGE_SCHEMA,
+      boardId: "no-ver",
+      board: { boardId: "no-ver", metadata: { name: "No Ver", imageSrc: "/config/boards/assets/b.png" }, roomCatalog: [], roomClusters: [] },
+      boardImagePath: "config/boards/assets/b.png",
+      resourcePaths: [],
+    }), "utf8");
+    const bpVal = await validateAddonDirectory(bpDir);
+    assert.equal(bpVal.ok, false);
+    assert.ok(bpVal.errors.some(e => e.includes("'version'")));
+
+    const bpTarPath = path.join(tmp, "no-ver-bp.tar.gz");
+    await createTar({ gzip: true, file: bpTarPath, cwd: tmp }, ["no-ver-bp"]);
+    const bpTarBuf = await readFile(bpTarPath);
+
+    // SDK add-on without `version` fails addCustomFromGithub (422)
+    const sdkTarPath = await buildTarball(tmp, {
+      "index.mjs": 'export default { id: "no-ver-sdk", name: "No Ver SDK", handleAction: async () => ({}) };\n',
+    });
+    const sdkTarBuf = await readFile(sdkTarPath);
+
+    const fakeFetcher = async (url) => {
+      const { Readable } = await import("node:stream");
+      if (url.includes("/commits/")) return { ok: true, status: 200, json: async () => ({ sha: COMMIT_A }) };
+      if (url.includes("acme/no-ver-bp") && url.includes("tar.gz")) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(bpTarBuf.length) }), body: Readable.from([bpTarBuf]) };
+      }
+      if (url.includes("acme/no-ver-sdk") && url.includes("tar.gz")) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(sdkTarBuf.length) }), body: Readable.from([sdkTarBuf]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null } });
+    const adapter = createBoardPackageAddonAdapter({ rootDir: tmp });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir: path.join(tmp, "extensions"),
+      extensionHost: host,
+      boardPackageAdapter: adapter,
+      catalog: [],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: fakeFetcher,
+    });
+
+    await assert.rejects(
+      () => installer.addCustomFromGithub({ url: "https://github.com/acme/no-ver-bp" }),
+      (err) => err?.statusCode === 422 && /version/i.test(err.message),
+    );
+    await assert.rejects(
+      () => installer.addCustomFromGithub({ url: "https://github.com/acme/no-ver-sdk" }),
+      (err) => err?.statusCode === 422 && /version/i.test(err.message),
+    );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("declarative SDK GitHub Release models validate, download with live progress + SHA-256, cache across updates, and support on-demand download", async () => {
+  const modelV1 = Buffer.alloc(64 * 1024, 0x41);
+  const modelV2 = Buffer.alloc(96 * 1024, 0x42);
+  const optModel = Buffer.from("OPTIONAL_WEIGHTS_DATA");
+  const shaV1 = createHash("sha256").update(modelV1).digest("hex");
+  const shaV2 = createHash("sha256").update(modelV2).digest("hex");
+  const shaOpt = createHash("sha256").update(optModel).digest("hex");
+
+  // 1. Manifest validation: accepts releaseTag+asset and GitHub Release URL; rejects non-GitHub URL, traversal, bad sha256
+  const validManifest = validateAddonManifest({
+    id: "vision-demo",
+    name: "Vision Demo",
+    version: "1.0.0",
+    models: [
+      { id: "detector", name: "Detector ONNX", releaseTag: "v1.0.0", asset: "detector.onnx", fileName: "models/detector.onnx", sha256: shaV1, sizeBytes: modelV1.length },
+      { id: "extra", name: "Extra Classifier", url: "https://github.com/acme/vision-demo/releases/download/v1.0.0/extra.onnx", sha256: shaOpt, required: false },
+    ],
+    handleAction: async () => ({ ok: true }),
+  });
+  assert.equal(validManifest.ok, true, validManifest.errors.join("; "));
+
+  const badModelUrl = validateAddonManifest({
+    id: "vision-demo",
+    name: "Vision Demo",
+    version: "1.0.0",
+    models: [{ id: "bad", url: "https://evil.example.com/model.onnx", sha256: shaV1 }],
+    handleAction: async () => ({}),
+  });
+  assert.equal(badModelUrl.ok, false);
+  assert.ok(badModelUrl.errors.some(e => e.includes("GitHub Release download URL")));
+
+  const badModelFields = validateAddonManifest({
+    id: "vision-demo",
+    name: "Vision Demo",
+    version: "1.0.0",
+    models: [
+      { id: "m1", releaseTag: "v1.0.0", asset: "a.onnx", fileName: "../escape.onnx", sha256: "not-a-sha" },
+    ],
+    handleAction: async () => ({}),
+  });
+  assert.equal(badModelFields.ok, false);
+  assert.ok(badModelFields.errors.some(e => e.includes("fileName")));
+  assert.ok(badModelFields.errors.some(e => e.includes("sha256")));
+
+  // 2. End-to-end install with GitHub Release model download, progress reporting, hostApi.getModelPath, cache skip, update, and SHA mismatch guard
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-models-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const makeAddonTar = async (label, { version, releaseTag, detectorSha, detectorSize, extraRequired = false }) => {
+      const tarPath = await buildTarball(tmp, {
+        "index.mjs": `
+          export default {
+            id: "vision-demo",
+            name: "Vision Demo",
+            version: "${version}",
+            models: [
+              {
+                id: "detector",
+                name: "Detector ONNX",
+                releaseTag: "${releaseTag}",
+                asset: "detector.onnx",
+                fileName: "models/detector.onnx",
+                sha256: "${detectorSha}",
+                sizeBytes: ${detectorSize},
+                required: true,
+              },
+              {
+                id: "extra",
+                name: "Extra Classifier",
+                releaseTag: "${releaseTag}",
+                asset: "extra.onnx",
+                sha256: "${shaOpt}",
+                required: ${extraRequired ? "true" : "false"},
+              },
+            ],
+            init(hostApi) {
+              globalThis.__ttbLastVisionModelPath = hostApi.getModelPath("detector");
+            },
+            async handleAction() { return { ok: true }; },
+          };
+        `,
+      }, { topDir: `vision-demo-${label}` });
+      return readFile(tarPath);
+    };
+
+    const tarV1 = await makeAddonTar("v1", { version: "1.0.0", releaseTag: "v1.0.0", detectorSha: shaV1, detectorSize: modelV1.length });
+    // v1.1.0 keeps identical detector model (must hit cache -> 0 downloads!)
+    const tarV11 = await makeAddonTar("v11", { version: "1.1.0", releaseTag: "v1.0.0", detectorSha: shaV1, detectorSize: modelV1.length });
+    // v2.0.0 bumps detector model to v2.0.0 release (must download new weights!)
+    const tarV2 = await makeAddonTar("v2", { version: "2.0.0", releaseTag: "v2.0.0", detectorSha: shaV2, detectorSize: modelV2.length });
+    // v2.1.0 declares wrong sha256 (must reject with 422 without corrupting existing v2 weights!)
+    const tarBadSha = await makeAddonTar("badsha", { version: "2.1.0", releaseTag: "v2.0.0", detectorSha: "0".repeat(64), detectorSize: modelV2.length });
+
+    let detectorDownloads = 0;
+    let extraDownloads = 0;
+    const observedStages = [];
+
+    const streamBytes = async (buf, chunkCount = 4) => {
+      const { Readable } = await import("node:stream");
+      const size = Math.ceil(buf.length / chunkCount);
+      return Readable.from((async function* () {
+        for (let off = 0; off < buf.length; off += size) {
+          yield buf.subarray(off, Math.min(buf.length, off + size));
+          await new Promise(r => setTimeout(r, 10));
+        }
+      })());
+    };
+
+    const COMMIT_C = "cccccccccccccccccccccccccccccccccccccccc";
+    const COMMIT_D = "dddddddddddddddddddddddddddddddddddddddd";
+
+    const fakeFetcher = async (url) => {
+      if (url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV1.length) }), body: await streamBytes(tarV1, 2) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV11.length) }), body: await streamBytes(tarV11, 2) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_C}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV2.length) }), body: await streamBytes(tarV2, 2) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_D}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarBadSha.length) }), body: await streamBytes(tarBadSha, 2) };
+      }
+      if (url === "https://github.com/acme/vision-demo/releases/download/v1.0.0/detector.onnx") {
+        detectorDownloads += 1;
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(modelV1.length) }), body: await streamBytes(modelV1, 4) };
+      }
+      if (url === "https://github.com/acme/vision-demo/releases/download/v2.0.0/detector.onnx") {
+        detectorDownloads += 1;
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(modelV2.length) }), body: await streamBytes(modelV2, 4) };
+      }
+      if (url.endsWith("/extra.onnx")) {
+        extraDownloads += 1;
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(optModel.length) }), body: await streamBytes(optModel, 2) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const catalogRef = [{
+      id: "vision-demo",
+      kind: "sdk",
+      version: "1.0.0",
+      name: "Vision Demo",
+      repository: "acme/vision-demo",
+      commit: COMMIT_A,
+    }];
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: catalogRef,
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: fakeFetcher,
+    });
+
+    // Observe live progress while installing v1.0.0
+    const pollTimer = setInterval(() => {
+      const p = installer.getActiveProgress();
+      if (p?.stage) observedStages.push(p.stage);
+    }, 5);
+    let res1;
+    try {
+      res1 = await installer.install("vision-demo");
+    } finally {
+      clearInterval(pollTimer);
+    }
+
+    assert.equal(res1.installed, true);
+    assert.equal(res1.modelsDownloaded, 1);
+    assert.equal(res1.modelsCached, 0);
+    assert.equal(detectorDownloads, 1);
+    assert.equal(extraDownloads, 0, "Optional model should not auto-download during initial install");
+    assert.ok(observedStages.includes("downloading-model"), `Expected downloading-model progress stage, got: ${observedStages.join(",")}`);
+    assert.equal(installer.getActiveProgress(), null, "Progress must clear once install completes");
+
+    // Verify file exists in extensions/vision-demo-data/models/detector.onnx and hostApi.getModelPath matches
+    const expectedPath = path.join(extensionsDir, "vision-demo-data", "models", "detector.onnx");
+    assert.equal(globalThis.__ttbLastVisionModelPath, expectedPath);
+    assert.deepEqual(await readFile(expectedPath), modelV1);
+
+    // getAvailable reports model readiness (1 required installed, 1 optional not yet installed)
+    const avail1 = (await installer.getAvailable())[0];
+    assert.equal(avail1.missingRequiredModels, 0);
+    assert.equal(avail1.models.length, 2);
+    assert.equal(avail1.models.find(m => m.id === "detector")?.installed, true);
+    assert.equal(avail1.models.find(m => m.id === "extra")?.installed, false);
+
+    // Update to v1.1.0 with SAME model SHA-256 -> skips re-download (cached: 1)!
+    catalogRef[0] = { ...catalogRef[0], version: "1.1.0", commit: COMMIT_B };
+    const res11 = await installer.install("vision-demo");
+    assert.equal(res11.updated, true);
+    assert.equal(res11.modelsDownloaded, 0);
+    assert.equal(res11.modelsCached, 1);
+    assert.equal(detectorDownloads, 1, "Unchanged SHA-256 model must NOT be re-downloaded");
+
+    // Update to v2.0.0 with NEW releaseTag + SHA-256 -> downloads new model weights!
+    catalogRef[0] = { ...catalogRef[0], version: "2.0.0", commit: COMMIT_C };
+    const res2 = await installer.install("vision-demo");
+    assert.equal(res2.updated, true);
+    assert.equal(res2.modelsDownloaded, 1);
+    assert.equal(detectorDownloads, 2);
+    assert.deepEqual(await readFile(expectedPath), modelV2);
+
+    // Update with corrupted/mismatched SHA-256 -> rejects with 422 and preserves working v2 model & install!
+    catalogRef[0] = { ...catalogRef[0], version: "2.1.0", commit: COMMIT_D };
+    await assert.rejects(
+      () => installer.install("vision-demo"),
+      (err) => err?.statusCode === 422 && /SHA-256 mismatch/i.test(err.message),
+    );
+    assert.deepEqual(await readFile(expectedPath), modelV2, "Existing verified model must remain untouched on checksum failure");
+
+    // On-demand downloadModels() via route downloads optional model cleanly
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const dlReq = createFakeReq({
+      url: "/api/platform/extensions/vision-demo/models/download",
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:8787" },
+    });
+    dlReq._body = JSON.stringify({ includeOptional: true });
+    const dlRes = createFakeRes();
+    await routes(dlReq, dlRes, "/api/platform/extensions/vision-demo/models/download", new URLSearchParams());
+    assert.equal(dlRes.statusCode, 200);
+    const dlBody = JSON.parse(dlRes.bodyText());
+    assert.equal(dlBody.ok, true);
+    assert.equal(dlBody.downloaded, 1);
+    assert.equal(extraDownloads, 1);
+    assert.deepEqual(await readFile(path.join(extensionsDir, "vision-demo-data", "extra.onnx")), optModel);
+  } finally {
+    delete globalThis.__ttbLastVisionModelPath;
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("add-on updates strictly track the main branch, ignore other branches, and only trigger when version changes", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-main-updates-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const COMMIT_C = "cccccccccccccccccccccccccccccccccccccccc";
+    const COMMIT_DEV = "dddddddddddddddddddddddddddddddddddddddd";
+
+    const makeSdkTar = async (label, version, extraText = "") => {
+      const p = await buildTarball(tmp, {
+        "index.mjs": `export default {\n  id: "main-tracker",\n  name: "Main Tracker",\n  version: "${version}",\n  description: "Tracks main branch",\n  handleAction: async () => ({ ok: true }),\n};\n`,
+        ...(extraText ? { "README.md": extraText } : {}),
+      }, { topDir: `main-tracker-${label}` });
+      return readFile(p);
+    };
+
+    const tarV1 = await makeSdkTar("v1", "1.0.0", "v1 readme");
+    // Same version on main (README edit only) -> MUST NOT trigger an update!
+    const tarV1Docs = await makeSdkTar("v1-docs", "1.0.0", "updated readme only");
+    // Bumped version on main -> MUST trigger an update!
+    const tarV12 = await makeSdkTar("v12", "1.2.0", "v1.2 release");
+
+    let mainState = { sha: COMMIT_A, version: "1.0.0" };
+    // Another branch (`dev`) always has a newer version 9.9.9 -> MUST be ignored!
+    const devState = { sha: COMMIT_DEV, version: "9.9.9" };
+    const requestedBranches = [];
+
+    const fakeFetcher = async (url) => {
+      const { Readable } = await import("node:stream");
+      const commitMatch = /\/api\.github\.com\/repos\/acme\/main-tracker\/commits\/([^/?#]+)/.exec(url);
+      if (commitMatch) {
+        const branch = decodeURIComponent(commitMatch[1]);
+        requestedBranches.push(branch);
+        if (branch === "main") return { ok: true, status: 200, json: async () => ({ sha: mainState.sha }) };
+        if (branch === "dev") return { ok: true, status: 200, json: async () => ({ sha: devState.sha }) };
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      if (url === "https://api.github.com/repos/acme/main-tracker") {
+        return { ok: true, status: 200, json: async () => ({ description: "Main tracker repo" }) };
+      }
+      if (url.startsWith("https://raw.githubusercontent.com/acme/main-tracker/")) {
+        if (url.endsWith(`/${COMMIT_A}/index.mjs`)) {
+          return { ok: true, status: 200, text: async () => `export default { id: "main-tracker", name: "Main Tracker", version: "1.0.0" };` };
+        }
+        if (url.endsWith(`/${COMMIT_B}/index.mjs`)) {
+          return { ok: true, status: 200, text: async () => `export default { id: "main-tracker", name: "Main Tracker", version: "1.0.0" };` };
+        }
+        if (url.endsWith(`/${COMMIT_C}/index.mjs`)) {
+          return { ok: true, status: 200, text: async () => `export default { id: "main-tracker", name: "Main Tracker", version: "1.2.0" };` };
+        }
+        return { ok: false, status: 404, text: async () => "" };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV1.length) }), body: Readable.from([tarV1]) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV1Docs.length) }), body: Readable.from([tarV1Docs]) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_C}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV12.length) }), body: Readable.from([tarV12]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    // Registered entry with NO hardcoded commit -> dynamically resolves & tracks `main`!
+    // Plus a local non-main test entry (`ref: "dev"`) which must be ignored by checkForUpdates().
+    await mkdir(path.dirname(localCatalogPath), { recursive: true });
+    await writeFile(localCatalogPath, JSON.stringify({
+      extensions: [{
+        id: "dev-branch-addon",
+        kind: "sdk",
+        version: "1.0.0",
+        name: "Dev Branch Addon",
+        repository: "acme/main-tracker",
+        ref: "dev",
+        commit: COMMIT_A,
+      }],
+    }), "utf8");
+
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [{
+        id: "main-tracker",
+        kind: "sdk",
+        name: "Main Tracker",
+        repository: "acme/main-tracker",
+      }],
+      localCatalogPath,
+      fetcher: fakeFetcher,
+    });
+
+    // 1. Install dynamically resolves `main` (v1.0.0)
+    const inst = await installer.install("main-tracker");
+    assert.equal(inst.installed, true);
+    assert.equal(inst.version, "1.0.0");
+    assert.equal(inst.commit, COMMIT_A);
+    assert.ok(requestedBranches.every(b => b === "main"), `Only 'main' must ever be queried, saw: ${requestedBranches.join(",")}`);
+
+    // 2. Push commit B to `main` with SAME version "1.0.0" (README change) -> MUST NOT trigger update!
+    mainState = { sha: COMMIT_B, version: "1.0.0" };
+    const checkSame = await installer.checkForUpdates({ force: true });
+    assert.equal(checkSame.updatesAvailable, 0, "Commit on main without version change must NOT be flagged as an update");
+    const availSame = checkSame.available.find(e => e.id === "main-tracker");
+    assert.equal(availSame.update, false);
+    assert.equal(availSame.installedVersion, "1.0.0");
+    assert.equal(availSame.version, "1.0.0");
+    // Non-main branch entry was skipped and never queried `dev`
+    const devResult = checkSame.results.find(r => r.id === "dev-branch-addon");
+    assert.equal(devResult.skipped, true);
+    assert.ok(requestedBranches.every(b => b === "main"), `Non-main branches must be ignored, saw: ${requestedBranches.join(",")}`);
+
+    // 3. Push commit C to `main` with bumped version "1.2.0" -> check-updates API detects update!
+    mainState = { sha: COMMIT_C, version: "1.2.0" };
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const checkReq = createFakeReq({
+      url: "/api/platform/extensions/check-updates",
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:8787" },
+    });
+    checkReq._body = "{}";
+    const checkRes = createFakeRes();
+    await routes(checkReq, checkRes, "/api/platform/extensions/check-updates", new URLSearchParams());
+    assert.equal(checkRes.statusCode, 200);
+    const checkBody = JSON.parse(checkRes.bodyText());
+    assert.equal(checkBody.updatesAvailable, 1);
+    const availNew = checkBody.available.find(e => e.id === "main-tracker");
+    assert.equal(availNew.update, true);
+    assert.equal(availNew.installedVersion, "1.0.0");
+    assert.equal(availNew.version, "1.2.0");
+    assert.equal(availNew.commit, COMMIT_C);
+
+    // 4. Install update -> downloads exact COMMIT_C (v1.2.0) and clears update flag
+    const upd = await installer.install("main-tracker");
+    assert.equal(upd.updated, true);
+    assert.equal(upd.commit, COMMIT_C);
+    assert.equal(upd.version, "1.2.0");
+    const availAfter = (await installer.getAvailable()).find(e => e.id === "main-tracker");
+    assert.equal(availAfter.update, false);
+    assert.equal(availAfter.installedVersion, "1.2.0");
+    assert.equal(availAfter.version, "1.2.0");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("offline or hanging GitHub update checks never block startup or GET /api/platform/extensions", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-offline-check-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    let abortHanging = null;
+    const offlineFetcher = async () => new Promise((_resolve, reject) => {
+      abortHanging = () => reject(new Error("ENOTFOUND api.github.com"));
+    });
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [{
+        id: "offline-addon",
+        kind: "sdk",
+        version: "1.0.0",
+        name: "Offline Addon",
+        repository: "acme/offline-addon",
+      }],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: offlineFetcher,
+    });
+
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async () => ({}),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+
+    // Even while GitHub hangs completely, GET /api/platform/extensions?check=1 MUST return immediately (< 250 ms)
+    const t0 = Date.now();
+    const res = createFakeRes();
+    await routes(
+      createFakeReq({ url: "/api/platform/extensions?check=1", method: "GET" }),
+      res,
+      "/api/platform/extensions",
+      new URLSearchParams("check=1"),
+    );
+    const elapsedMs = Date.now() - t0;
+    assert.equal(res.statusCode, 200);
+    assert.ok(elapsedMs < 250, `Expected non-blocking response (<250ms), took ${elapsedMs}ms`);
+    const body = JSON.parse(res.bodyText());
+    assert.equal(body.ok, true);
+    assert.equal(body.checkingUpdates, true);
+    assert.equal(body.available.length, 1);
+
+    // Abort the hung network call and verify checkForUpdates resolves cleanly with failed=1 and never throws
+    abortHanging?.();
+    await new Promise(r => setTimeout(r, 20));
+    const immediateOfflineInstaller = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [{ id: "offline-addon", kind: "sdk", version: "1.0.0", name: "Offline Addon", repository: "acme/offline-addon" }],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: async () => { throw new Error("getaddrinfo ENOTFOUND api.github.com"); },
+    });
+    const resOffline = await immediateOfflineInstaller.checkForUpdates({ force: true, background: true });
+    assert.equal(resOffline.updatesAvailable, 0);
+    assert.equal(resOffline.failed, 1);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("local Git folder add-ons require a Git repo, support branch selection, track main version updates, and Remove never deletes the user's folder", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const git = (cwd, args) => execFileSync("git", args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    stdio: "pipe",
+  }).toString("utf8").trim();
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-local-folder-addon-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const boardStorageDir = path.join(tmp, "config", "boards");
+    const boardAssetsDir = path.join(boardStorageDir, "assets");
+    const resourcesDir = path.join(tmp, "resources");
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    await mkdir(extensionsDir, { recursive: true });
+    await mkdir(boardStorageDir, { recursive: true });
+    await mkdir(boardAssetsDir, { recursive: true });
+    await mkdir(resourcesDir, { recursive: true });
+
+    // 0. Non-Git folder MUST be rejected (422)
+    const plainDir = path.join(tmp, "my-projects", "not-a-git-repo");
+    await mkdir(plainDir, { recursive: true });
+    await writeFile(
+      path.join(plainDir, "index.mjs"),
+      `export default { id: "plain", name: "Plain", version: "1.0.0", handleAction: async () => ({}) };\n`,
+      "utf8",
+    );
+
+    // 1. External SDK Git repository with TWO branches: `main` (v1.0.0) and `feat/beta` (v1.1.0-beta)
+    const extSdkSrc = path.join(tmp, "my-projects", "dice-local");
+    await mkdir(extSdkSrc, { recursive: true });
+    git(extSdkSrc, ["init", "-b", "main"]);
+    await writeFile(
+      path.join(extSdkSrc, "index.mjs"),
+      `export default { id: "dice-local", name: "Dice Local", version: "1.0.0", description: "Local SDK", handleAction: async () => ({ branch: "main" }) };\n`,
+      "utf8",
+    );
+    git(extSdkSrc, ["add", "."]);
+    git(extSdkSrc, ["commit", "-m", "v1.0.0 on main"]);
+    git(extSdkSrc, ["checkout", "-b", "feat/beta"]);
+    await writeFile(
+      path.join(extSdkSrc, "index.mjs"),
+      `export default { id: "dice-local", name: "Dice Local", version: "1.1.0-beta", description: "Beta branch", handleAction: async () => ({ branch: "feat/beta" }) };\n`,
+      "utf8",
+    );
+    git(extSdkSrc, ["add", "."]);
+    git(extSdkSrc, ["commit", "-m", "v1.1.0-beta on feat/beta"]);
+    // Stay checked out on `main` to verify installing `feat/beta` does NOT mutate working tree!
+    git(extSdkSrc, ["checkout", "main"]);
+
+    // 2. External Board Package Git repository (`main`, v2.0 -> later bumped to v2.1)
+    const extBpSrc = path.join(tmp, "my-projects", "dungeon-local");
+    await mkdir(path.join(extBpSrc, "config", "boards", "assets"), { recursive: true });
+    git(extBpSrc, ["init", "-b", "main"]);
+    await writeFile(path.join(extBpSrc, "config", "boards", "assets", "dungeon.png"), "PNG_LOCAL_V1", "utf8");
+    const writeBpManifest = (ver) => writeFile(path.join(extBpSrc, "package.json"), JSON.stringify({
+      schema: BOARD_PACKAGE_SCHEMA,
+      version: ver,
+      boardId: "dungeon-local",
+      board: {
+        boardId: "dungeon-local",
+        metadata: { name: `Dungeon Local ${ver}`, imageSrc: "/config/boards/assets/dungeon.png" },
+        roomCatalog: [],
+        roomClusters: [],
+      },
+      boardImagePath: "config/boards/assets/dungeon.png",
+      resourcePaths: [],
+    }), "utf8");
+    await writeBpManifest("2.0");
+    git(extBpSrc, ["add", "."]);
+    git(extBpSrc, ["commit", "-m", "board package v2.0"]);
+
+    // 3. In-place Git developer folder sitting directly inside extensions/in-place-dev/
+    const inPlaceDir = path.join(extensionsDir, "in-place-dev");
+    await mkdir(inPlaceDir, { recursive: true });
+    git(inPlaceDir, ["init", "-b", "main"]);
+    await writeFile(
+      path.join(inPlaceDir, "index.mjs"),
+      `export default { id: "in-place-dev", name: "In Place Dev", version: "0.5.0", handleAction: async () => ({ ok: true }) };\n`,
+      "utf8",
+    );
+    git(inPlaceDir, ["add", "."]);
+    git(inPlaceDir, ["commit", "-m", "in-place v0.5.0"]);
+
+    const adapter = createBoardPackageAddonAdapter({
+      rootDir: tmp,
+      boardStorageDir,
+      boardAssetsDir,
+      resourcesDir,
+    });
+    const host = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => null },
+      extensionsDir,
+      isExtensionDisabled: (id) => readDisabledDeveloperAddonIds(localCatalogPath).includes(String(id || "").toLowerCase()),
+    });
+    await host.discoverDirectory();
+    assert.equal(host.has("in-place-dev"), true);
+
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      boardPackageAdapter: adapter,
+      catalog: [],
+      localCatalogPath,
+    });
+
+    let isLocal = false;
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => isLocal,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const sameOrigin = { origin: "http://127.0.0.1:8787" };
+
+    // Remote client blocked from local Git folder endpoints
+    const remReq = createFakeReq({ url: "/api/platform/extensions/local-folder", method: "POST", headers: sameOrigin });
+    remReq._body = JSON.stringify({ path: extSdkSrc, branch: "main" });
+    const remRes = createFakeRes();
+    await routes(remReq, remRes, "/api/platform/extensions/local-folder", new URLSearchParams());
+    assert.equal(remRes.statusCode, 403);
+
+    isLocal = true;
+
+    // Non-Git folder rejected with 422 on both inspect and install
+    const badInfoReq = createFakeReq({ url: "/api/platform/extensions/local-git-info", method: "POST", headers: sameOrigin });
+    badInfoReq._body = JSON.stringify({ path: plainDir });
+    const badInfoRes = createFakeRes();
+    await routes(badInfoReq, badInfoRes, "/api/platform/extensions/local-git-info", new URLSearchParams());
+    assert.equal(badInfoRes.statusCode, 422);
+
+    // Inspect valid local Git repo -> returns both branches with defaultBranch='main'
+    const infoReq = createFakeReq({ url: "/api/platform/extensions/local-git-info", method: "POST", headers: sameOrigin });
+    infoReq._body = JSON.stringify({ path: extSdkSrc });
+    const infoRes = createFakeRes();
+    await routes(infoReq, infoRes, "/api/platform/extensions/local-git-info", new URLSearchParams());
+    assert.equal(infoRes.statusCode, 200);
+    const gitInfo = JSON.parse(infoRes.bodyText());
+    assert.equal(gitInfo.isGitRepo, true);
+    assert.equal(gitInfo.defaultBranch, "main");
+    assert.ok(gitInfo.branches.includes("main"));
+    assert.ok(gitInfo.branches.includes("feat/beta"));
+
+    // Install external SDK repo explicitly from `feat/beta` while user's working tree stays on `main`!
+    const addSdkReq = createFakeReq({ url: "/api/platform/extensions/local-folder", method: "POST", headers: sameOrigin });
+    addSdkReq._body = JSON.stringify({ path: extSdkSrc, branch: "feat/beta" });
+    const addSdkRes = createFakeRes();
+    await routes(addSdkReq, addSdkRes, "/api/platform/extensions/local-folder", new URLSearchParams());
+    assert.equal(addSdkRes.statusCode, 200);
+    const addedSdk = JSON.parse(addSdkRes.bodyText());
+    assert.equal(addedSdk.id, "dice-local");
+    assert.equal(addedSdk.version, "1.1.0-beta");
+    assert.equal(addedSdk.branch, "feat/beta");
+    assert.equal(host.has("dice-local"), true);
+    assert.equal(git(extSdkSrc, ["symbolic-ref", "--short", "HEAD"]), "main", "User's Git repo checkout must NOT be touched");
+    const sdkAvail = addedSdk.available.find(e => e.id === "dice-local");
+    assert.equal(sdkAvail.ref, "feat/beta");
+
+    // Install external Board Package Git repo from `main` -> bump version to 2.1 on `main` -> checkForUpdates detects offline!
+    const addBpReq = createFakeReq({ url: "/api/platform/extensions/local-folder", method: "POST", headers: sameOrigin });
+    addBpReq._body = JSON.stringify({ path: extBpSrc, branch: "main" });
+    const addBpRes = createFakeRes();
+    await routes(addBpReq, addBpRes, "/api/platform/extensions/local-folder", new URLSearchParams());
+    assert.equal(addBpRes.statusCode, 200);
+    const addedBp = JSON.parse(addBpRes.bodyText());
+    assert.equal(addedBp.kind, "board-package");
+    assert.equal(addedBp.version, "2.0");
+    assert.ok(await stat(path.join(boardStorageDir, "dungeon-local.json")));
+
+    // Commit v2.1 on local `main` -> checkForUpdates detects update for `main`, skips `feat/beta`!
+    await writeBpManifest("2.1");
+    git(extBpSrc, ["add", "."]);
+    git(extBpSrc, ["commit", "-m", "board package v2.1"]);
+    const updCheck = await installer.checkForUpdates({ force: true });
+    assert.equal(updCheck.updatesAvailable, 1);
+    const bpUpdEntry = updCheck.available.find(e => e.id === "dungeon-local");
+    assert.equal(bpUpdEntry.update, true);
+    assert.equal(bpUpdEntry.installedVersion, "2.0");
+    assert.equal(bpUpdEntry.version, "2.1");
+    // Hot-update local board package with NO restart!
+    const bpUpdated = await installer.install("dungeon-local");
+    assert.equal(bpUpdated.updated, true);
+    assert.equal(bpUpdated.restartRequired, false);
+    assert.equal(bpUpdated.version, "2.1");
+
+    // Remove external SDK add-on -> unregisters & removes TT-Beamer copy, ORIGINAL GIT REPO UNTOUCHED!
+    const rmSdk = await installer.forgetCustom("dice-local");
+    assert.equal(rmSdk.removed, true);
+    assert.equal(rmSdk.localFolderPreserved, true);
+    assert.equal(host.has("dice-local"), false);
+    assert.ok(await stat(path.join(extSdkSrc, ".git")), "Original external SDK Git repo must NEVER be deleted");
+
+    // Remove external Board Package add-on -> removes imported board, ORIGINAL GIT REPO UNTOUCHED!
+    const rmBp = await installer.forgetCustom("dungeon-local");
+    assert.equal(rmBp.removed, true);
+    assert.equal(rmBp.localFolderPreserved, true);
+    await assert.rejects(() => stat(path.join(boardStorageDir, "dungeon-local.json")));
+    assert.ok(await stat(path.join(extBpSrc, ".git")), "Original external Board Package Git repo must NEVER be deleted");
+
+    // Remove in-place Git developer folder inside extensions/in-place-dev/ -> unregisters + disables auto-load, FOLDER UNTOUCHED!
+    const rmInPlace = await installer.forgetCustom("in-place-dev");
+    assert.equal(rmInPlace.removed, true);
+    assert.equal(rmInPlace.localFolderPreserved, true);
+    assert.equal(host.has("in-place-dev"), false);
+    assert.ok(await stat(path.join(inPlaceDir, ".git")), "In-place Git developer folder inside extensions/ must NEVER be deleted");
+    assert.ok(readDisabledDeveloperAddonIds(localCatalogPath).includes("in-place-dev"));
+
+    // Simulated restart: fresh host skips disabled in-place folder!
+    const hostAfterRestart = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => null },
+      extensionsDir,
+      isExtensionDisabled: (id) => readDisabledDeveloperAddonIds(localCatalogPath).includes(String(id || "").toLowerCase()),
+    });
+    await hostAfterRestart.discoverDirectory();
+    assert.equal(hostAfterRestart.has("in-place-dev"), false, "Removed in-place folder must stay disabled across restarts");
+
+    // Re-adding that same in-place Git folder via addLocalFolder re-enables and loads it immediately!
+    const reAdded = await installer.addLocalFolder({ folderPath: inPlaceDir, branch: "main" });
+    assert.equal(reAdded.installed, true);
+    assert.equal(host.has("in-place-dev"), true);
+    assert.equal(readDisabledDeveloperAddonIds(localCatalogPath).includes("in-place-dev"), false);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("SDK v1.1.0 printed-board descriptor: rooms, clusters, dynamic imageSrc, hideRoomLabels, showPlatformFeatures, and validation", () => {
+  assert.equal(ADDON_SDK_VERSION, "1.1.0");
+
+  const hexPoly = [
+    [0.10, 0.20], [0.14, 0.18], [0.18, 0.20],
+    [0.18, 0.26], [0.14, 0.28], [0.10, 0.26],
+  ];
+  const manifest = defineAddon({
+    id: "london-detective",
+    name: "London Detective",
+    version: "1.0.0",
+    board: {
+      id: "london-detective",
+      name: "London Detective",
+      calibrationMode: "board",
+      hasCustomStage: false,
+      hideClassicBoardPanels: false,
+      hideRoomLabels: true,
+      showPlatformFeatures: true,
+      imageSrc: "/extensions/london-detective/api/board.png",
+      imageWidth: 2048,
+      imageHeight: 1536,
+      rooms: [
+        { id: "hex-a1", name: "Gaslight Square", polygon: hexPoly, x: 0.14, y: 0.23 },
+        { id: "hex-b1", name: "Canal Lock", x: 0.30, y: 0.25, radius: 0.04 },
+      ],
+      clusters: [
+        { clusterId: "east-end", name: "East End", roomIds: ["hex-a1", "hex-b1", "nonexistent"] },
+      ],
+    },
+    dashboardModule: "/extensions/london-detective/client/dashboard.js",
+    outputModule: "/extensions/london-detective/client/output.js",
+    handleAction: async () => ({ ok: true }),
+  });
+
+  assert.equal(manifest.sdkVersion, "1.1.0");
+  assert.equal(manifest.board.calibrationMode, "board");
+  assert.equal(manifest.board.hasCustomStage, false);
+  assert.equal(manifest.board.hideClassicBoardPanels, false);
+  assert.equal(manifest.board.hideRoomLabels, true);
+  assert.equal(manifest.board.showPlatformFeatures, true);
+  assert.equal(manifest.board.imageSrc, "/extensions/london-detective/api/board.png");
+  assert.equal(manifest.board.rooms.length, 2);
+  assert.equal(manifest.board.clusters.length, 1);
+  assert.deepEqual(manifest.board.clusters[0].roomIds, ["hex-a1", "hex-b1"]);
+
+  const virtual = buildVirtualAddonBoard(manifest);
+  assert.equal(virtual.metadata.imageSrc, "/extensions/london-detective/api/board.png");
+  assert.equal(virtual.metadata.imageWidth, 2048);
+  assert.equal(virtual.metadata.imageHeight, 1536);
+  assert.equal(virtual.roomCatalog.length, 2);
+  assert.deepEqual(virtual.roomCatalog[0].polygon, hexPoly);
+  assert.equal(virtual.roomClusters.length, 1);
+  assert.equal(virtual.playAreas.length, 1, "Boards declaring rooms must get a full-board default playArea");
+  assert.equal(virtual.platform.features.measuringTools, true, "showPlatformFeatures: true must enable modular tools");
+  assert.equal(virtual.platform.addon.board.hideRoomLabels, true);
+
+  // Reject escaping board.imageSrc outside /extensions/<id>/
+  const bad = validateAddonManifest({
+    id: "london-detective",
+    name: "London Detective",
+    version: "1.0.0",
+    board: { imageSrc: "/config/ai-credentials.local.json" },
+    handleAction: async () => ({}),
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some(e => e.includes("`board.imageSrc`")));
+});
+
+test("SDK v1.1.0 server primitives: createAddonStorage, readRawBody/readJsonBody/sendJson, createSseHub, and media MIME types", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-sdk11-server-"));
+  try {
+    // 1. Sandboxed atomic storage inside extensions/<id>-data/
+    const storage = createAddonStorage("my-game", tmp);
+    assert.deepEqual(await storage.readJson("missing.json", { round: 1 }), { round: 1 });
+    await storage.writeJson("saves/session.json", { round: 3, active: "holmes" });
+    assert.equal(await storage.exists("saves/session.json"), true);
+    assert.deepEqual(await storage.readJson("saves/session.json"), { round: 3, active: "holmes" });
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    await storage.writeFile("board.png", pngBytes);
+    assert.deepEqual(await storage.readFile("board.png"), pngBytes);
+    const rootFiles = await storage.listFiles();
+    assert.ok(rootFiles.includes("board.png"));
+    assert.equal(await storage.deleteFile("board.png"), true);
+    assert.equal(await storage.exists("board.png"), false);
+    // Path traversal must be rejected
+    assert.throws(() => storage.resolvePath("../secrets.json"), /invalid storage path|escapes/i);
+    assert.throws(() => storage.resolvePath("/etc/passwd"), /invalid storage path|escapes/i);
+
+    // 2. readRawBody / readJsonBody / sendJson
+    const makeStreamReq = (chunks) => {
+      const req = new EventEmitter();
+      req.resume = () => {};
+      req[Symbol.asyncIterator] = async function* () {
+        for (const c of chunks) yield Buffer.isBuffer(c) ? c : Buffer.from(c);
+      };
+      return req;
+    };
+    const raw = await readRawBody(makeStreamReq(["hello ", "world"]), { maxBytes: 32 });
+    assert.equal(raw.toString("utf8"), "hello world");
+    await assert.rejects(
+      () => readRawBody(makeStreamReq(["0123456789", "0123456789"]), { maxBytes: 12 }),
+      (err) => err?.statusCode === 413,
+    );
+    const parsed = await readJsonBody(makeStreamReq(['{"turn":2}']));
+    assert.deepEqual(parsed, { turn: 2 });
+    await assert.rejects(
+      () => readJsonBody(makeStreamReq(["{not-json"])),
+      (err) => err?.statusCode === 400,
+    );
+    const jRes = createFakeRes();
+    sendJson(jRes, 201, { ok: true, id: "x" });
+    assert.equal(jRes.statusCode, 201);
+    assert.equal(JSON.parse(jRes.bodyText()).id, "x");
+
+    // 3. createSseHub broadcast, initial event, disconnect cleanup, closeAll
+    const hub = createSseHub({ heartbeatMs: 0, maxClients: 2 });
+    const req1 = new EventEmitter();
+    const res1 = createFakeRes();
+    const req2 = new EventEmitter();
+    const res2 = createFakeRes();
+    assert.equal(hub.subscribe(req1, res1, { initialEvent: "state", initialData: { round: 1 } }), true);
+    assert.equal(hub.subscribe(req2, res2), true);
+    assert.equal(hub.clientCount(), 2);
+    // Max client cap rejects 3rd subscriber with 503
+    const req3 = new EventEmitter();
+    const res3 = createFakeRes();
+    hub.subscribe(req3, res3);
+    assert.equal(res3.statusCode, 503);
+    assert.equal(hub.clientCount(), 2);
+
+    hub.broadcast("turn", { player: "jack" });
+    assert.match(res1.bodyText(), /event: state\ndata: \{"round":1\}/);
+    assert.match(res1.bodyText(), /event: turn\ndata: \{"player":"jack"\}/);
+    assert.match(res2.bodyText(), /event: turn\ndata: \{"player":"jack"\}/);
+    req1.emit("close");
+    assert.equal(hub.clientCount(), 1);
+    hub.closeAll();
+    assert.equal(hub.clientCount(), 0);
+    assert.equal(res2.writableEnded, true);
+
+    // 4. createStaticAssetHandler serves audio/video assets cleanly
+    const pageDir = path.join(tmp, "page");
+    await mkdir(pageDir, { recursive: true });
+    await writeFile(path.join(pageDir, "horn.mp3"), Buffer.from("ID3FAKE"));
+    await writeFile(path.join(pageDir, "fx.webm"), Buffer.from("WEBMFAKE"));
+    const handler = createStaticAssetHandler({ baseUrl: "/extensions/soundboard/", rootDir: pageDir });
+    const mp3Res = createFakeRes();
+    await handler(createFakeReq({ method: "GET", url: "/extensions/soundboard/horn.mp3" }), mp3Res);
+    assert.equal(mp3Res.statusCode, 200);
+    assert.equal(mp3Res.headers["Content-Type"], "audio/mpeg");
+    const webmRes = createFakeRes();
+    await handler(createFakeReq({ method: "GET", url: "/extensions/soundboard/fx.webm" }), webmRes);
+    assert.equal(webmRes.statusCode, 200);
+    assert.equal(webmRes.headers["Content-Type"], "video/webm");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("SDK v1.1.0 hostApi.storage, hostApi.board(), POST /api/platform/tts/speak, and client canvas overlay isolation", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-sdk11-host-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    await mkdir(extensionsDir, { recursive: true });
+    const boardStateByBoard = { "hex-demo": { turn: 1 } };
+    const platformService = {
+      getSnapshot: (bid) => ({ boardId: bid, boardState: { ...(boardStateByBoard[bid] || {}) } }),
+      getBoardState: (bid) => ({ ...(boardStateByBoard[bid] || {}) }),
+      patchBoardState: (bid, patch) => {
+        boardStateByBoard[bid] = { ...(boardStateByBoard[bid] || {}), ...patch };
+        return { boardState: boardStateByBoard[bid], snapshot: platformService.getSnapshot(bid) };
+      },
+      setHighlights: () => [],
+      upsertStamp: () => null,
+      removeStamp: () => null,
+      getOcclusionMasks: () => [],
+      getTrackedMarkers: () => [],
+      checkLineOfSight: () => null,
+    };
+    const spoken = [];
+    const host = createPlatformExtensionHost({
+      platformService,
+      extensionsDir,
+      aiTtsService: {
+        speak: async (opts) => {
+          spoken.push(opts);
+          return { ok: true, synthesized: true, text: opts.text, audioUrl: "/tmp/line.wav" };
+        },
+      },
+    });
+
+    let initStorageWorked = false;
+    await host.register(defineAddon({
+      id: "hex-demo",
+      name: "Hex Demo",
+      version: "1.0.0",
+      board: { id: "hex-demo", name: "Hex Demo", hasCustomStage: false, calibrationMode: "board" },
+      dashboardModule: "/extensions/hex-demo/dash.js",
+      async init(hostApi) {
+        await hostApi.storage.writeJson("boot.json", { ready: true });
+        const b = hostApi.board("hex-demo");
+        b.patchBoardState({ booted: true });
+        initStorageWorked = (await hostApi.storage.readJson("boot.json"))?.ready === true;
+      },
+      handleAction: async () => ({ ok: true }),
+      async handleRequest(req, res, hostApi) {
+        const pathname = new URL(req.url, "http://localhost").pathname;
+        if (pathname === "/extensions/hex-demo/api/advance" && req.method === "POST") {
+          const b = hostApi.board("hex-demo");
+          const next = (Number(b.getBoardState().turn) || 1) + 1;
+          b.patchBoardState({ turn: next });
+          return sendJson(res, 200, { ok: true, turn: next });
+        }
+        res.writeHead(404).end();
+      },
+    }));
+
+    // Call handleRequest -> awaits async init() automatically, then mutates boardState via hostApi.board()
+    const advReq = createFakeReq({ url: "/extensions/hex-demo/api/advance", method: "POST" });
+    const advRes = createFakeRes();
+    const handled = await host.handleRequest(advReq, advRes);
+    assert.equal(handled, true);
+    assert.equal(advRes.statusCode, 200);
+    assert.equal(initStorageWorked, true);
+    assert.equal(boardStateByBoard["hex-demo"].booted, true);
+    assert.equal(boardStateByBoard["hex-demo"].turn, 2);
+
+    // POST /api/platform/tts/speak invokes host.speak()
+    const routes = createPlatformRouteHandler({
+      platformService,
+      extensionHost: host,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "hex-demo",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const ttsReq = createFakeReq({ url: "/api/platform/tts/speak", method: "POST", headers: { origin: "http://127.0.0.1:8787" } });
+    ttsReq._body = JSON.stringify({ text: "Night falls over Whitechapel.", language: "en" });
+    const ttsRes = createFakeRes();
+    await routes(ttsReq, ttsRes, "/api/platform/tts/speak", new URLSearchParams());
+    assert.equal(ttsRes.statusCode, 200);
+    assert.equal(JSON.parse(ttsRes.bodyText()).synthesized, true);
+    assert.equal(spoken[0].text, "Night falls over Whitechapel.");
+
+    // Client canvas overlay registry: zIndex ordering, board scoping, error isolation, and HUD registration
+    const registry = ensureAddonCanvasRegistry();
+    const order = [];
+    const u1 = registry.registerOverlay("hex-demo", () => { order.push("top"); }, { zIndex: 10 });
+    const u2 = registry.registerOverlay("hex-demo", () => { order.push("throw"); throw new Error("boom"); }, { zIndex: 5 });
+    const u3 = registry.registerOverlay("hex-demo", () => { order.push("base"); }, { zIndex: 1 });
+    const u4 = registry.registerOverlay("other-board", () => { order.push("wrong-board"); });
+    const mockCtx = { saves: 0, restores: 0, save() { this.saves++; }, restore() { this.restores++; } };
+    const drew = registry.drawOverlays(mockCtx, { boardId: "hex-demo", width: 1000, height: 800, now: 100, output: false });
+    assert.equal(drew, true);
+    assert.deepEqual(order, ["base", "throw", "top"]);
+    assert.equal(mockCtx.saves, 3);
+    assert.equal(mockCtx.restores, 3);
+
+    assert.equal(registry.hasActiveHud("hex-demo"), false);
+    const uHud = registry.registerHud("hex-demo", () => true);
+    assert.equal(registry.hasActiveHud("hex-demo"), true);
+    assert.equal(registry.hasActiveHud("other-board"), false);
+    assert.equal(registry.drawHud({ ctx: mockCtx, boardId: "hex-demo", width: 1920, height: 1080, output: true }), true);
+    u1(); u2(); u3(); u4(); uHud();
+    assert.equal(registry.hasActiveHud("hex-demo"), false);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 });

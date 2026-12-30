@@ -608,7 +608,8 @@ export function createXenoAiProviders({
           models = parsedModels;
           cachedAgyModels = parsedModels;
         }
-        const authed = lines.length > 0 && !/authentication required|not logged in/i.test(stdout);
+        const authed = lines.length > 0 && !/authentication required|not logged in|please sign in/i.test(stdout);
+        cliAuthCache.set(providerId, { authenticated: authed, at: Date.now() });
         return {
           providerId,
           kind: "subscription",
@@ -886,51 +887,23 @@ export function createXenoAiProviders({
     }
 
     stopLoginProcess(providerId);
+    cliAuthCache.delete(providerId);
 
-    // On Windows, Google Antigravity (`agy`) uses an interactive sign-in selector on first launch.
-    // Launching it in a desktop sign-in window opens the official Google OAuth browser flow cleanly.
-    if (providerId === "antigravity-cli" && process.platform === "win32") {
-      const proc = spawnFn("cmd.exe", ["/c", "start", "Google Antigravity Sign-In", binPath], {
-        stdio: "ignore",
-        env: buildEnhancedEnv(),
-      });
-      const record = {
-        status: "pending",
-        url: null,
-        code: null,
-        needsCodeInput: false,
-        output: "",
-        error: null,
-        startedAt: Date.now(),
-        proc: null,
-      };
-      activeLogins.set(providerId, record);
-      proc.on("error", err => {
-        record.status = "failed";
-        record.error = err.message || String(err);
-      });
-      return {
-        providerId,
-        phase: "awaiting_login",
-        status: "pending",
-        url: null,
-        code: null,
-        needsCodeInput: false,
-        message: "A Google Antigravity sign-in window opened on your desktop. Complete Google Sign-In in your browser — TT-Beamer detects completion automatically.",
-      };
-    }
-
+    // Use official CLI login flows across all platforms (Windows, Linux, macOS).
+    // For Google Antigravity, `agy login --no-browser` prints the official Google OAuth URL
+    // and accepts the pasted authorization code (or callback URL) on stdin — works identically
+    // on desktop sessions, background/service sessions, and remote browser clients.
     const args = providerId === "claude-code-cli"
       ? ["auth", "login"]
       : providerId === "codex-cli"
         ? ["login", "--device-auth"]
-        : [];
+        : providerId === "antigravity-cli"
+          ? ["login", "--no-browser"]
+          : [];
 
     const extraEnv = providerId === "codex-cli"
       ? { BROWSER: "echo" }
-      : providerId === "antigravity-cli"
-        ? { SSH_CONNECTION: "127.0.0.1 1 127.0.0.1 22" } // triggers official URL + auth-code flow on Unix headless hosts
-        : {};
+      : {};
 
     const proc = spawnFn(binPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
@@ -941,7 +914,7 @@ export function createXenoAiProviders({
       status: "pending",
       url: null,
       code: null,
-      needsCodeInput: false,
+      needsCodeInput: providerId === "antigravity-cli",
       output: "",
       error: null,
       startedAt: Date.now(),
@@ -956,7 +929,7 @@ export function createXenoAiProviders({
       if (urlMatch) record.url = urlMatch[0];
       const codeMatch = /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b/.exec(record.output);
       if (codeMatch) record.code = codeMatch[1];
-      if (/paste.*code|enter.*code|authorization code/i.test(record.output)) {
+      if (/paste.*code|enter.*code|authorization code|callback url/i.test(record.output)) {
         record.needsCodeInput = true;
       }
     };
@@ -975,10 +948,15 @@ export function createXenoAiProviders({
         }
       }
       record.proc = null;
+      cliAuthCache.delete(providerId);
       invalidateReadinessCache();
     });
 
-    await new Promise(resolve => setTimeout(resolve, 1400));
+    // Wait briefly (up to 2.5s) for the CLI to print its OAuth URL before returning, breaking early once captured.
+    const waitDeadline = Date.now() + 2500;
+    while (Date.now() < waitDeadline && record.status === "pending" && !record.url) {
+      await new Promise(resolve => setTimeout(resolve, 120));
+    }
     return {
       providerId,
       phase: record.status === "failed" ? "failed" : "awaiting_login",
@@ -988,7 +966,9 @@ export function createXenoAiProviders({
       needsCodeInput: record.needsCodeInput,
       error: record.error,
       message: record.url
-        ? "Click the sign-in button below to authenticate in your browser — TT-Beamer detects completion automatically."
+        ? (record.needsCodeInput
+          ? "1. Click Sign In below to open Google Sign-In in your browser. 2. Copy the authorization code (or callback URL) and paste it below."
+          : "Click the sign-in button below to authenticate in your browser — TT-Beamer detects completion automatically.")
         : `Sign-in for ${entry.label} started. Complete authentication in your browser — TT-Beamer detects completion automatically.`,
     };
   }
@@ -1057,9 +1037,14 @@ export function createXenoAiProviders({
       throw new Error("No active sign-in session is waiting for an authorization code.");
     }
     const cleaned = String(code ?? "").trim();
-    if (!cleaned) throw new Error("Please paste the authorization code shown in your browser.");
+    if (!cleaned) throw new Error("Please paste the authorization code (or callback URL) shown in your browser.");
     rec.proc.stdin.write(`${cleaned}\n`);
-    await new Promise(resolve => setTimeout(resolve, 600));
+    const deadline = Date.now() + 4500;
+    while (Date.now() < deadline && rec.proc && rec.status === "pending") {
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    cliAuthCache.delete(providerId);
+    invalidateReadinessCache();
     return getSetupStatus(providerId);
   }
 
@@ -1195,7 +1180,9 @@ export function createXenoAiProviders({
         code: loginRec.code,
         needsCodeInput: loginRec.needsCodeInput,
         message: loginRec.url
-          ? "Click the sign-in button below to authenticate in your browser — TT-Beamer detects completion automatically."
+          ? (loginRec.needsCodeInput
+            ? "1. Click Sign In below to open Google Sign-In in your browser. 2. Copy the authorization code (or callback URL) and paste it below."
+            : "Click the sign-in button below to authenticate in your browser — TT-Beamer detects completion automatically.")
           : `Waiting for ${entry.label} browser sign-in to complete…`,
       };
     }
@@ -1214,16 +1201,13 @@ export function createXenoAiProviders({
   async function logoutSubscription(providerId) {
     stopLoginProcess(providerId);
     activeLogins.delete(providerId);
+    cliAuthCache.delete(providerId);
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     const binPath = entry?.cliBinary ? await findBinary(entry.cliBinary) : null;
     if (binPath && providerId === "claude-code-cli") {
-      await execFn(binPath, ["auth", "logout"], { timeout: 6000, env: buildEnhancedEnv(), windowsHide: true });
-    } else if (binPath && providerId === "codex-cli") {
-      await execFn(binPath, ["logout"], { timeout: 6000, env: buildEnhancedEnv(), windowsHide: true });
-    } else if (providerId === "antigravity-cli") {
-      await credentialsStore.clearVerification?.(providerId);
-      invalidateReadinessCache();
-      return { ok: true, message: "Verification cleared. To fully sign out, sign out from the Google Antigravity app." };
+      await execFn(binPath, ["auth", "logout"], { timeout: 6000, env: buildEnhancedEnv(), windowsHide: true }).catch(() => {});
+    } else if (binPath && (providerId === "codex-cli" || providerId === "antigravity-cli")) {
+      await execFn(binPath, ["logout"], { timeout: 6000, env: buildEnhancedEnv(), windowsHide: true }).catch(() => {});
     }
     await credentialsStore.clearVerification?.(providerId);
     invalidateReadinessCache();
@@ -1368,19 +1352,49 @@ export function createXenoAiProviders({
     return cliWorkspaceDir;
   }
 
+  const cliAuthCache = new Map(); // providerId -> { authenticated, at }
+
+  async function ensureSubscriptionCliAuthenticated(providerId, entry) {
+    if (disableCliAutoDetect) return;
+    const now = Date.now();
+    const cached = cliAuthCache.get(providerId);
+    if (cached && now - cached.at < (cached.authenticated ? 30_000 : 2_000)) {
+      if (!cached.authenticated) {
+        throw new Error(`${entry.label} is not logged in. Open Settings -> AI to sign in.`);
+      }
+      return;
+    }
+    const status = await getCliStatus(providerId);
+    const authed = Boolean(status?.authenticated);
+    cliAuthCache.set(providerId, { authenticated: authed, at: Date.now() });
+    if (!authed) {
+      throw new Error(`${entry.label} is not logged in. Open Settings -> AI to sign in.`);
+    }
+  }
+
+  function killCliProc(proc) {
+    try { proc.kill("SIGTERM"); } catch {}
+    if (process.platform === "win32" && proc?.pid) {
+      try {
+        spawnFn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      } catch {}
+    }
+  }
+
   async function runCliProcess(bin, args, { stdinText = null, timeoutMs = 120_000, cwd = cliWorkspaceDir, extraEnv = {}, signal } = {}) {
     const resolvedBin = (await findBinary(bin)) || bin;
     return new Promise((resolve, reject) => {
-      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv(extraEnv), windowsHide: true });
+      const stdio = [stdinText === null ? "ignore" : "pipe", "pipe", "pipe"];
+      const proc = spawnFn(resolvedBin, args, { cwd, stdio, env: buildEnhancedEnv(extraEnv), windowsHide: true });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {
-        try { proc.kill("SIGTERM"); } catch {}
+        killCliProc(proc);
         reject(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s.`));
       }, timeoutMs);
       const onAbort = () => {
         clearTimeout(timer);
-        try { proc.kill("SIGTERM"); } catch {}
+        killCliProc(proc);
         reject(new Error(`${bin} request aborted.`));
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -1401,8 +1415,10 @@ export function createXenoAiProviders({
           resolve({ stdout, stderr });
         }
       });
-      if (stdinText !== null) proc.stdin?.write(stdinText);
-      proc.stdin?.end();
+      if (stdinText !== null && proc.stdin) {
+        proc.stdin.write(stdinText);
+        proc.stdin.end();
+      }
     });
   }
 
@@ -2007,6 +2023,7 @@ export function createXenoAiProviders({
     if (!binPath) {
       throw new Error(`${entry.label} is not installed yet. Open Settings -> AI to install and sign in automatically.`);
     }
+    await ensureSubscriptionCliAuthenticated(providerId, entry);
 
     const workspaceDir = await ensureCliWorkspace();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-ai-"));

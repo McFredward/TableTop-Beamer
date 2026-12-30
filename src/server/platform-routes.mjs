@@ -1348,6 +1348,27 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // POST /api/platform/tts/speak — synthesize/speak short game narration via TableTop Beamer's TTS engine
+      if (routePath === "/api/platform/tts/speak" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const text = typeof body?.text === "string" ? body.text.trim().slice(0, 600) : "";
+        if (!text) {
+          sendJson(res, 400, { ok: false, error: "text is required" });
+          return true;
+        }
+        const result = typeof extensionHost?.speak === "function"
+          ? await extensionHost.speak({
+            text,
+            language: typeof body.language === "string" ? body.language : null,
+            voiceModel: typeof body.voiceModel === "string" ? body.voiceModel : null,
+            voiceProfile: typeof body.voiceProfile === "string" ? body.voiceProfile : null,
+          })
+          : { ok: false, text, synthesized: false };
+        sendJson(res, 200, result);
+        return true;
+      }
+
       // POST /api/platform/tools/ping — flash a pulsing 3s spotlight ping on the projector & dashboard
       if (routePath === "/api/platform/tools/ping" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
@@ -1400,18 +1421,48 @@ export function createPlatformRouteHandler({
       // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}, POST /api/platform/extensions/restart
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
         await extensionHost.ensureDiscovered?.();
+        // Never block startup or dashboard loading on GitHub reachability:
+        // trigger background check (coalesced & TTL-cached) and respond immediately.
+        if (searchParams.get("check") === "1" && extensionInstaller?.triggerBackgroundUpdateCheck) {
+          extensionInstaller.triggerBackgroundUpdateCheck();
+        }
         const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
+        const activeProgress = extensionInstaller?.getActiveProgress?.() || null;
+        const checkingUpdates = Boolean(extensionInstaller?.isCheckingUpdates?.());
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
         const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
         const canRestart = Boolean(localClient && typeof canRestartServer === "function" && canRestartServer());
         sendJson(res, 200, {
           ok: true,
+          sdkVersion: extensionHost?.sdkVersion || null,
           extensions: extensionHost.list(),
           available,
+          activeProgress,
+          checkingUpdates,
           localClient,
           canRestart,
           bootId: serverBootId || null,
           activeBoardId,
+        });
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/check-updates" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!extensionInstaller?.checkForUpdates) {
+          sendJson(res, 503, { error: "Add-on update checker is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req).catch(() => ({}));
+        const ids = Array.isArray(body?.ids) ? body.ids : null;
+        const result = await extensionInstaller.checkForUpdates({ ids, force: true });
+        sendJson(res, 200, {
+          ok: true,
+          checked: result.checked,
+          failed: result.failed || 0,
+          updatesAvailable: result.updatesAvailable,
+          results: result.results,
+          extensions: extensionHost.list(),
+          available: result.available,
         });
         return true;
       }
@@ -1430,7 +1481,96 @@ export function createPlatformRouteHandler({
         restartServer();
         return true;
       }
-      const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall)$/.exec(routePath);
+      if (routePath === "/api/platform/extensions/browse-folder" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to browse local folders." });
+          return true;
+        }
+        if (!extensionInstaller?.pickLocalFolderDialog) {
+          sendJson(res, 503, { error: "Folder browser is unavailable." });
+          return true;
+        }
+        req.resume();
+        const result = await extensionInstaller.pickLocalFolderDialog();
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/local-git-info" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to inspect local Git folders." });
+          return true;
+        }
+        if (!extensionInstaller?.inspectLocalGitRepo) {
+          sendJson(res, 503, { error: "Local Git inspector is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req);
+        const info = await extensionInstaller.inspectLocalGitRepo(body?.path ?? body?.folderPath ?? "");
+        sendJson(res, 200, info);
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/local-folder" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to add local add-on folders." });
+          return true;
+        }
+        if (!extensionInstaller?.addLocalFolder) {
+          sendJson(res, 503, { error: "Local folder installer is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req);
+        const result = await extensionInstaller.addLocalFolder({
+          folderPath: body?.path ?? body?.folderPath ?? "",
+          branch: body?.branch ?? body?.ref ?? "",
+        });
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/custom" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to add custom add-ons." });
+          return true;
+        }
+        if (!extensionInstaller?.addCustomFromGithub) {
+          sendJson(res, 503, { error: "Add-on installer is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req);
+        const result = await extensionInstaller.addCustomFromGithub({
+          url: body?.url ?? body?.repository ?? "",
+          ref: body?.ref ?? "",
+          installNow: body?.install !== false,
+        });
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
+        return true;
+      }
+      const modelsDownloadMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/models\/download$/.exec(routePath);
+      if (modelsDownloadMatch && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to download add-on models." });
+          return true;
+        }
+        if (!extensionInstaller?.downloadModels) {
+          sendJson(res, 503, { error: "Add-on model downloader is unavailable." });
+          return true;
+        }
+        const [, extId] = modelsDownloadMatch;
+        const body = await parseJsonBody(req).catch(() => ({}));
+        const result = await extensionInstaller.downloadModels(extId, {
+          includeOptional: body?.includeOptional !== false,
+        });
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
+        return true;
+      }
+      const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall|refresh|forget)$/.exec(routePath);
       if (installMatch && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
@@ -1444,7 +1584,11 @@ export function createPlatformRouteHandler({
         const [, extId, op] = installMatch;
         const result = op === "install"
           ? await extensionInstaller.install(extId)
-          : await extensionInstaller.uninstall(extId);
+          : op === "uninstall"
+            ? await extensionInstaller.uninstall(extId)
+            : op === "refresh"
+              ? await extensionInstaller.refreshCustom(extId)
+              : await extensionInstaller.forgetCustom(extId);
         const available = await extensionInstaller.getAvailable();
         sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
         return true;

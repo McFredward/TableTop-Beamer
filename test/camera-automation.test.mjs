@@ -78,6 +78,15 @@ test("Lockdown power slot triggers expand into staggered S01-S03 clusters and cl
       assert.ok(resolved);
       assert.equal(resolved.cluster.name, clusterName);
       assert.ok(resolved.roomIds.length >= 10);
+      if (boardId === "nemesis-lockdown-b") {
+        const unpoweredSurfaceNames = new Set([
+          "001", "002", "003", "004", "001-002", "001-003", "001-004", "002-003", "002-004", "004-003",
+          "005", "006", "007", "008", "005-006", "005-008", "006-007", "007-008",
+        ]);
+        const nameById = new Map(board.roomCatalog.map(r => [r.id, r.name]));
+        const leaked = resolved.roomIds.map(id => nameById.get(id)).filter(n => unpoweredSurfaceNames.has(n));
+        assert.deepEqual(leaked, [], `Lockdown B ${clusterName} must not include unpowered upper surface buildings`);
+      }
 
       let nextId = 0;
       const owner = JSON.stringify(["room", powerDef.id, slot.id]);

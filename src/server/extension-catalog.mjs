@@ -1,17 +1,98 @@
 // Curated catalog of optional community add-ons for TableTop Beamer.
-// Every public entry pins an exact reviewed Git commit SHA so users only ever
-// install audited code (add-ons execute inside the TT-Beamer Node.js process).
+// Two formats are supported from GitHub repositories:
+//   1. Board Package Add-ons (`kind: "board-package"`): pure data + media matching
+//      an exported board `.zip` (`package.json` with `tt-beamer.board-package.v4`,
+//      `config/boards/assets/...`, `resources/...`). Zero executable code — use
+//      this for all standard board games with rooms, objects, animations, and audio.
+//   2. SDK Add-ons (`kind: "sdk"`): Node.js + browser modules (`index.mjs`) ONLY
+//      for special boards with custom dashboard controls or custom ML/CV models.
+// Registered add-ons track the repository's `main` branch; other branches are ignored,
+// and updates are detected whenever the add-on's declared `version` on `main` changes.
 //
 // Operators/developers testing private or local add-ons can place a gitignored
 // `config/extensions.local.json` file alongside `config/ai-credentials.local.json`
 // (blocked from HTTP static serving by `src/server/static-file-security.mjs`).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { normalizeAddonVersion } from "./addon-sdk.mjs";
 
 const EXTENSION_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
+const SAFE_REF_RE = /^[A-Za-z0-9._/@-]+$/;
+
+/**
+ * Parse a GitHub repository reference into `{ repository, ref, cloneUrl }`.
+ * Accepts:
+ *   - https://github.com/owner/repo(.git)
+ *   - https://github.com/owner/repo/tree/<branch-or-tag>
+ *   - https://github.com/owner/repo/commit/<40-char-sha>
+ *   - git@github.com:owner/repo(.git)
+ *   - owner/repo
+ */
+export function parseGithubAddonSource(rawUrl, rawRef = "") {
+  const input = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!input) {
+    throw Object.assign(new Error("Enter a GitHub repository URL (e.g. https://github.com/owner/repo)."), { statusCode: 400 });
+  }
+  let repository = "";
+  let urlRef = "";
+  let sshCloneUrl = "";
+
+  const sshMatch = /^git@github\.com:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(input);
+  if (sshMatch) {
+    repository = sshMatch[1];
+    sshCloneUrl = `git@github.com:${repository}.git`;
+  } else if (/^https?:\/\//i.test(input)) {
+    let parsed;
+    try {
+      parsed = new URL(input);
+    } catch {
+      throw Object.assign(new Error("Invalid GitHub URL."), { statusCode: 400 });
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") {
+      throw Object.assign(new Error("Only github.com repository URLs are supported."), { statusCode: 400 });
+    }
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) {
+      throw Object.assign(new Error("GitHub URL must include owner and repository (https://github.com/owner/repo)."), { statusCode: 400 });
+    }
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, "");
+    repository = `${owner}/${repo}`;
+    if (parts[2] === "tree" && parts.length >= 4) {
+      urlRef = parts.slice(3).join("/");
+    } else if (parts[2] === "commit" && parts[3]) {
+      urlRef = parts[3];
+    }
+  } else if (REPO_RE.test(input.replace(/\.git$/i, ""))) {
+    repository = input.replace(/\.git$/i, "");
+  } else {
+    throw Object.assign(new Error("Enter a valid GitHub URL (https://github.com/owner/repo) or owner/repo."), { statusCode: 400 });
+  }
+
+  if (!REPO_RE.test(repository) || repository.includes("..")) {
+    throw Object.assign(new Error("Invalid GitHub repository name."), { statusCode: 400 });
+  }
+
+  const ref = (typeof rawRef === "string" && rawRef.trim() ? rawRef.trim() : urlRef).trim();
+  if (ref) {
+    if (ref.length > 120 || ref.startsWith("-") || ref.includes("..") || !SAFE_REF_RE.test(ref)) {
+      throw Object.assign(new Error("Invalid branch, tag, or commit reference."), { statusCode: 400 });
+    }
+  }
+
+  return {
+    repository,
+    ref,
+    homepage: `https://github.com/${repository}`,
+    httpsCloneUrl: `https://github.com/${repository}.git`,
+    sshCloneUrl: sshCloneUrl || `git@github.com:${repository}.git`,
+    preferSsh: Boolean(sshCloneUrl),
+  };
+}
 
 /**
  * Public curated add-ons shipped in TableTop Beamer.
@@ -19,15 +100,25 @@ const COMMIT_RE = /^[0-9a-f]{40}$/;
  * and the exact commit has been reviewed.
  */
 export const EXTENSION_CATALOG = Object.freeze([
-  // Example:
+  // Example Board Package Add-on (standard board game, no SDK/code; tracks `main` branch):
+  // {
+  //   id: "example-board",
+  //   kind: "board-package",
+  //   label: "Example Board",
+  //   name: "Example Board",
+  //   description: "Board layout, rooms, animations, and audio.",
+  //   author: "example-owner",
+  //   repository: "example-owner/example-board-package",
+  // },
+  // Example SDK Add-on (custom controls or custom recognition model; tracks `main` branch):
   // {
   //   id: "example-addon",
+  //   kind: "sdk",
   //   label: "Example Addon",
   //   name: "Example",
   //   description: "Short description shown under Settings -> Add-ons.",
   //   author: "example-owner",
   //   repository: "example-owner/example-addon",
-  //   commit: "<40-char reviewed commit sha>",
   // },
 ]);
 
@@ -35,22 +126,35 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   if (!raw || typeof raw !== "object") return null;
   const id = typeof raw.id === "string" ? raw.id.trim().toLowerCase() : "";
   const repository = typeof raw.repository === "string" ? raw.repository.trim() : "";
-  const commit = typeof raw.commit === "string" ? raw.commit.trim().toLowerCase() : "";
-  if (!EXTENSION_ID_RE.test(id) || !REPO_RE.test(repository) || !COMMIT_RE.test(commit)) {
+  const localPath = localOverride && typeof raw.localPath === "string" ? raw.localPath.trim() : "";
+  const rawCommit = typeof raw.commit === "string" ? raw.commit.trim().toLowerCase() : "";
+  if (!EXTENSION_ID_RE.test(id)) return null;
+  // Official entries always require a valid GitHub `owner/repo`.
+  // Local override entries may specify a `localPath` instead of a GitHub repository.
+  if (repository && !REPO_RE.test(repository)) return null;
+  if (!repository && !localPath) return null;
+  // When `commit` is explicitly specified, it must be a valid 40-char SHA.
+  // Entries without a static commit dynamically resolve the latest `main` branch commit.
+  if (rawCommit && !COMMIT_RE.test(rawCommit)) {
     return null;
   }
+  const commit = rawCommit;
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 80) : id;
   const label = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim().slice(0, 80) : `${name} Addon`;
   const description = typeof raw.description === "string" ? raw.description.trim().slice(0, 280) : "";
   const author = typeof raw.author === "string" && raw.author.trim()
     ? raw.author.trim().slice(0, 64)
-    : repository.split("/")[0];
+    : (repository ? repository.split("/")[0] : "");
   const homepage = typeof raw.homepage === "string" && /^https?:\/\//i.test(raw.homepage.trim())
     ? raw.homepage.trim().slice(0, 240)
-    : `https://github.com/${repository}`;
+    : (repository ? `https://github.com/${repository}` : "");
 
+  const kind = raw.kind === "board-package" || raw.kind === "sdk" ? raw.kind : "";
+  const version = normalizeAddonVersion(raw.version);
   const entry = {
     id,
+    ...(kind ? { kind } : {}),
+    ...(version ? { version } : {}),
     label,
     name,
     description,
@@ -64,6 +168,12 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   // Private/local source overrides are ONLY honored from the operator's local
   // gitignored `config/extensions.local.json`, never from public catalog entries.
   if (localOverride) {
+    if (localPath) {
+      entry.localPath = localPath;
+    }
+    if (typeof raw.ref === "string" && raw.ref.trim() && SAFE_REF_RE.test(raw.ref.trim()) && !raw.ref.includes("..")) {
+      entry.ref = raw.ref.trim().slice(0, 120);
+    }
     if (typeof raw.cloneUrl === "string" && raw.cloneUrl.trim()) {
       entry.cloneUrl = raw.cloneUrl.trim();
     }
@@ -72,6 +182,84 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
     }
   }
   return entry;
+}
+
+export function readLocalCatalogState(localCatalogPath) {
+  if (!localCatalogPath || !existsSync(localCatalogPath)) {
+    return { extensions: [], disabledIds: [] };
+  }
+  try {
+    const rawText = readFileSync(localCatalogPath, "utf8").replace(/^\uFEFF/, "");
+    const parsed = JSON.parse(rawText);
+    const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.extensions) ? parsed.extensions : []);
+    const out = [];
+    for (const raw of rows) {
+      const entry = normalizeCatalogEntry(raw, { localOverride: true });
+      if (entry) out.push(entry);
+    }
+    const disabledRaw = Array.isArray(parsed?.disabledIds) ? parsed.disabledIds : [];
+    const disabledIds = [...new Set(
+      disabledRaw
+        .map(v => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+        .filter(v => EXTENSION_ID_RE.test(v)),
+    )];
+    return { extensions: out, disabledIds };
+  } catch (err) {
+    console.warn("[extension-catalog] Failed to parse local catalog:", err?.message || err);
+    return { extensions: [], disabledIds: [] };
+  }
+}
+
+export function readLocalCatalogEntries(localCatalogPath) {
+  return readLocalCatalogState(localCatalogPath).extensions;
+}
+
+export function readDisabledDeveloperAddonIds(localCatalogPath) {
+  return readLocalCatalogState(localCatalogPath).disabledIds;
+}
+
+export function writeLocalCatalogEntries(localCatalogPath, entries, { disabledIds = null } = {}) {
+  if (!localCatalogPath) throw new Error("Missing localCatalogPath.");
+  const dir = path.dirname(localCatalogPath);
+  mkdirSync(dir, { recursive: true });
+  const prevDisabled = disabledIds === null ? readDisabledDeveloperAddonIds(localCatalogPath) : disabledIds;
+  const cleanDisabled = [...new Set(
+    (Array.isArray(prevDisabled) ? prevDisabled : [])
+      .map(v => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+      .filter(v => EXTENSION_ID_RE.test(v)),
+  )];
+  const clean = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(entries) ? entries : []) {
+    const norm = normalizeCatalogEntry(raw, { localOverride: true });
+    if (!norm || seen.has(norm.id)) continue;
+    seen.add(norm.id);
+    const serialized = {
+      id: norm.id,
+      ...(norm.kind ? { kind: norm.kind } : {}),
+      ...(norm.version ? { version: norm.version } : {}),
+      label: norm.label,
+      name: norm.name,
+      description: norm.description,
+      ...(norm.author ? { author: norm.author } : {}),
+      ...(norm.repository ? { repository: norm.repository } : {}),
+      ...(norm.commit ? { commit: norm.commit } : {}),
+      ...(norm.homepage ? { homepage: norm.homepage } : {}),
+      ...(norm.localPath ? { localPath: norm.localPath } : {}),
+      ...(norm.ref ? { ref: norm.ref } : {}),
+      ...(norm.cloneUrl ? { cloneUrl: norm.cloneUrl } : {}),
+      ...(norm.archiveUrl ? { archiveUrl: norm.archiveUrl } : {}),
+    };
+    clean.push(serialized);
+  }
+  const payload = {
+    extensions: clean,
+    ...(cleanDisabled.length ? { disabledIds: cleanDisabled } : {}),
+  };
+  const tmpPath = `${localCatalogPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  renameSync(tmpPath, localCatalogPath);
+  return clean;
 }
 
 export function loadExtensionCatalog({
@@ -84,18 +272,8 @@ export function loadExtensionCatalog({
     const entry = normalizeCatalogEntry(raw, { localOverride: false });
     if (entry) byId.set(entry.id, entry);
   }
-  if (localCatalogPath && existsSync(localCatalogPath)) {
-    try {
-      const rawText = readFileSync(localCatalogPath, "utf8").replace(/^\uFEFF/, "");
-      const parsed = JSON.parse(rawText);
-      const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.extensions) ? parsed.extensions : []);
-      for (const raw of rows) {
-        const entry = normalizeCatalogEntry(raw, { localOverride: true });
-        if (entry) byId.set(entry.id, entry);
-      }
-    } catch (err) {
-      console.warn("[extension-catalog] Failed to parse local catalog:", err?.message || err);
-    }
+  for (const entry of readLocalCatalogEntries(localCatalogPath)) {
+    byId.set(entry.id, entry);
   }
   return [...byId.values()];
 }
