@@ -43,6 +43,7 @@ import { BOARD_PACKAGE_STATE_FILE, createBoardPackageAddonAdapter } from "./src/
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
 import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
 import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
+import { createBuiltinAddonsRegistry, readBuiltinBoardPackageSync } from "./src/server/builtin-addons.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
@@ -302,12 +303,19 @@ const platformService = createPlatformService({
     }
   },
 });
+const builtinAddons = createBuiltinAddonsRegistry({
+  rootDir: ROOT_DIR,
+  builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
+});
+void builtinAddons.discover().catch(() => {});
+
 platformExtensionHost = createPlatformExtensionHost({
   platformService,
   aiTtsService: genericAiTts,
   getBoard: (boardId) => readConfiguredBoard(boardId),
   getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
   extensionsDir: path.join(ROOT_DIR, "extensions"),
+  builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
   isExtensionDisabled: (extId) => readDisabledDeveloperAddonIds(path.join(ROOT_DIR, "config", "extensions.local.json")).includes(String(extId || "").toLowerCase()),
   hostHelpers: { resolveCliBinary, extractJsonFromText },
 });
@@ -323,7 +331,7 @@ const boardPackageAddonAdapter = createBoardPackageAddonAdapter({
   editProjectionProfiles: (fn) => editProjectionProfiles(fn),
   saveProjectionProfilesRaw: (all) => saveProjectionProfilesRaw(all),
   speechAssetForLanguage,
-  isBuiltinBoardId: (id) => BUILTIN_BOARD_IDS.has(id),
+  isBuiltinBoardId: (id) => BUILTIN_BOARD_IDS.has(id) || builtinAddons.hasBoard(id),
   isSdkBoardId: (id) => Boolean(platformExtensionHost.getExtensionBoard?.(id)),
 });
 const extensionInstaller = createExtensionInstaller({
@@ -464,6 +472,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
   extensionInstaller,
+  builtinAddons,
   isLocalControlRequest: isLocalUpdateRequest,
   serverBootId: releaseUpdater.status(false)?.bootId ?? randomUUID(),
   canRestartServer: () => process.env.TT_BEAMER_UPDATE_LAUNCHER === "1",
@@ -4432,9 +4441,8 @@ function readProjectionObjectRooms(boardId) {
   const safe = sanitizeBoardFileName(boardId);
   if (!safe) return [];
   try {
-    const data = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, safe + ".json"), "utf8"));
-    const board = data.board ?? data;
-    if (board.boardId !== boardId) return [];
+    const board = readConfiguredBoard(boardId);
+    if (!board || board.boardId !== boardId) return [];
     return (board.roomCatalog ?? []).filter(room => room.meta?.projectionObject && isValidRoomPolygon(room.polygon))
       .map(normalizeRoomCatalogEntry);
   } catch {
@@ -4535,7 +4543,7 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
   // present on disk for every board created from an image, imported from a
   // package, or normalized on load, and therefore travels with export/import.
   if (profileExtras.videoCodec !== "h264" && profileExtras.videoCodec !== "vp9") {
-    profileExtras.videoCodec = defaultCodecForBoard(boardId);
+    profileExtras.videoCodec = defaultCodecForBoard(boardId, rawBoard);
   }
 
   return {
@@ -4653,7 +4661,10 @@ async function _resolveBoardImageDimensions(imageSrc) {
   if (!raw.startsWith("/config/boards/assets/")) return null;
   const rel = raw.replace(/^\/+/, "");
   const abs = path.join(ROOT_DIR, rel);
-  return _probeImageDimensions(abs);
+  const direct = await _probeImageDimensions(abs);
+  if (direct) return direct;
+  const builtinAsset = builtinAddons.resolveAssetFile(raw);
+  return builtinAsset ? _probeImageDimensions(builtinAsset.filePath) : null;
 }
 
 function toRuntimeBoard(boardDefinition, dimensions = null) {
@@ -4683,8 +4694,11 @@ function toRuntimeBoard(boardDefinition, dimensions = null) {
     ...(boardDefinition.metadata?.source ? { source: boardDefinition.metadata.source } : {}),
     ...(boardDefinition.metadata?.subtitle ? { subtitle: boardDefinition.metadata.subtitle } : {}),
     ...(boardDefinition.metadata?.addonId ? { addonId: boardDefinition.metadata.addonId } : {}),
+    ...(boardDefinition.metadata?.builtinAddonId ? { builtinAddonId: boardDefinition.metadata.builtinAddonId } : {}),
+    ...(boardDefinition.metadata?.builtin === true ? { builtin: true } : {}),
     ...(boardDefinition.metadata?.exportable === false ? { exportable: false } : {}),
     ...(boardDefinition.metadata?.deletable === false ? { deletable: false } : {}),
+    ...(boardDefinition.videoCodec === "h264" || boardDefinition.videoCodec === "vp9" ? { videoCodec: boardDefinition.videoCodec } : {}),
     ...(boardDefinition.platform ? { platform: boardDefinition.platform } : {}),
     ...(boardDefinition.cameraTracks && { cameraTracks: boardDefinition.cameraTracks }),
   };
@@ -4722,9 +4736,11 @@ async function pathExists(p) {
 }
 
 async function loadCanonicalBoardsFromStorage() {
+  await builtinAddons.ensureDiscovered();
   await mkdir(BOARD_STORAGE_DIR, { recursive: true });
   const entries = await readdir(BOARD_STORAGE_DIR, { withFileTypes: true });
   const catalogBoards = [];
+  const seenIds = new Set();
 
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.startsWith(".")) {
@@ -4741,10 +4757,33 @@ async function loadCanonicalBoardsFromStorage() {
       if (!normalized.ok) {
         continue;
       }
+      if (builtinAddons.hasBoard(normalized.board.boardId)) {
+        normalized.board.metadata = {
+          ...(normalized.board.metadata ?? {}),
+          builtin: true,
+        };
+      }
       catalogBoards.push(normalized.board);
+      seenIds.add(normalized.board.boardId);
     } catch {
       continue;
     }
+  }
+
+  for (const builtinBoard of builtinAddons.getBoards()) {
+    if (!builtinBoard?.boardId || seenIds.has(builtinBoard.boardId)) continue;
+    const normalized = normalizeBoardDefinition(builtinBoard, {
+      source: "builtin-addon",
+      allowEmptyRoomCatalog: true,
+    });
+    if (!normalized.ok) continue;
+    normalized.board.metadata = {
+      ...(normalized.board.metadata ?? {}),
+      builtin: true,
+      ...(builtinBoard.metadata?.builtinAddonId ? { builtinAddonId: builtinBoard.metadata.builtinAddonId } : {}),
+    };
+    catalogBoards.push(normalized.board);
+    seenIds.add(normalized.board.boardId);
   }
 
   catalogBoards.sort((a, b) => a.boardId.localeCompare(b.boardId));
@@ -4923,7 +4962,15 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
     const raw = await readFile(filePath, "utf8");
     outer = JSON.parse(raw);
   } catch {
-    return false;
+    await builtinAddons.ensureDiscovered();
+    const builtinBoard = builtinAddons.getBoard(boardId);
+    if (!builtinBoard) return false;
+    await mkdir(BOARD_STORAGE_DIR, { recursive: true });
+    outer = {
+      schema: "tt-beamer.board-import.v1",
+      importedAt: new Date().toISOString(),
+      board: builtinBoard,
+    };
   }
   const inner = outer && typeof outer === "object" ? (outer.board ?? outer) : null;
   if (!inner || typeof inner !== "object") return false;
@@ -5000,7 +5047,11 @@ async function listResourceFilesRecursive(baseDir, relativeDir = "") {
 }
 
 async function loadResourceAssetCatalog() {
-  const files = await listResourceFilesRecursive(RESOURCES_DIR);
+  await builtinAddons.ensureDiscovered();
+  const files = Array.from(new Set([
+    ...(await listResourceFilesRecursive(RESOURCES_DIR)),
+    ...builtinAddons.listResourcePaths(),
+  ]));
   files.sort((a, b) => a.localeCompare(b));
   // Phase 28 B5 — flat hashByPath map for client cache-busting.
   const manifest = runtimeAssetManifest || (await loadAssetManifest());
@@ -5692,7 +5743,7 @@ async function handleBoardDelete(req, res) {
     sendJson(res, 400, { error: "boardId required", code: "DELETE_BOARD_ID_REQUIRED" });
     return;
   }
-  if (BUILTIN_BOARD_IDS.has(boardId)) {
+  if (BUILTIN_BOARD_IDS.has(boardId) || builtinAddons.hasBoard(boardId)) {
     sendJson(res, 409, { error: "cannot delete a built-in board", code: "DELETE_BUILTIN_FORBIDDEN", boardId });
     return;
   }
@@ -5913,7 +5964,7 @@ function resolveStaticPath(urlValue, routePath) {
 }
 
 async function handleStaticFile(req, res, routePath) {
-  const resolvedEntry = resolveStaticPath(req.url, routePath);
+  let resolvedEntry = resolveStaticPath(req.url, routePath);
   if (!resolvedEntry) {
     res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
     res.end("forbidden");
@@ -5921,7 +5972,17 @@ async function handleStaticFile(req, res, routePath) {
   }
 
   try {
-    const fileStat = await stat(resolvedEntry.filePath);
+    let fileStat = await stat(resolvedEntry.filePath).catch(async (err) => {
+      if (err?.code === "ENOENT") {
+        await builtinAddons.ensureDiscovered();
+        const fallback = builtinAddons.resolveAssetFile(routePath);
+        if (fallback) {
+          resolvedEntry = fallback;
+          return stat(resolvedEntry.filePath);
+        }
+      }
+      throw err;
+    });
     if (!fileStat.isFile()) {
       res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
       res.end("forbidden");
@@ -8434,6 +8495,8 @@ function readConfiguredBoard(boardId) {
     const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
     return outer?.board ?? outer;
   } catch {
+    const builtinBoard = builtinAddons?.getBoard?.(boardId) ?? readBuiltinBoardPackageSync(ROOT_DIR, boardId);
+    if (builtinBoard) return builtinBoard;
     const addon = platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
     return addon ? enrichAddonBoardWithPlatformState(addon) : null;
   }

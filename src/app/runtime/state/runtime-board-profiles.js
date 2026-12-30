@@ -220,16 +220,16 @@
         validateProfileName(profiles?.[board.id]?.lastUsedProfileName),
       ]),
     );
-    // Phase 58 hotfix (2026-06-28): per-board video codec. Hydrate to the
-    // saved value when valid, else the per-board default (Frostpunk → h264,
-    // everything else → vp9) so the Board-settings select always shows a
-    // concrete codec.
+    // Per-board video codec: honor saved profile value, else board's own
+    // declared default codec, else generic "vp9".
     const defaultCodecFor = window.TT_BEAMER_CONFIG?.defaultVideoCodecForBoard
-      || ((id) => (id === "frostpunk" ? "h264" : "vp9"));
+      || (() => "vp9");
     state.videoCodecByBoard = Object.fromEntries(
       BOARDS.map((board) => {
         const vc = profiles?.[board.id]?.videoCodec;
-        return [board.id, (vc === "h264" || vc === "vp9") ? vc : defaultCodecFor(board.id)];
+        if (vc === "h264" || vc === "vp9") return [board.id, vc];
+        if (board.videoCodec === "h264" || board.videoCodec === "vp9") return [board.id, board.videoCodec];
+        return [board.id, defaultCodecFor(board.id)];
       }),
     );
   }

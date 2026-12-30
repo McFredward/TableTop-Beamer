@@ -8,6 +8,7 @@
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { readBuiltinBoardPackageSync } from "./builtin-addons.mjs";
 
 // ── Enum value lists ──────────────────────────────────────────────────
 export const ENCODER_VALUES = ["auto", "nvenc", "vaapi", "videotoolbox", "x264-software"];
@@ -74,12 +75,13 @@ export const CODEC_MODE_VALUES = ["board", "h264", "vp9"];
 export const CODEC_MODE_DEFAULT = "board";
 
 // Per-board default codec when a board carries no explicit `videoCodec`.
-// Operator spec (2026-06-28): Frostpunk → H.264 (smooth on software-only
-// encoders); every other board (Nemesis * and newly imported boards) → VP9
-// (sharper at the same bitrate where the encoder can keep up). MUST stay in
-// lockstep with the client mirror in lib/shared/config.js.
-export function defaultCodecForBoard(boardId) {
-  return boardId === "frostpunk" ? "h264" : "vp9";
+// Boards can declare their own `videoCodec` ("h264" or "vp9") inside their
+// board JSON or built-in add-on package; the generic fallback is "vp9".
+// MUST stay in lockstep with the client mirror in lib/shared/config.js.
+export function defaultCodecForBoard(_boardId, board = null) {
+  const explicit = board?.videoCodec;
+  if (typeof explicit === "string" && CODEC_VALUES.includes(explicit)) return explicit;
+  return "vp9";
 }
 
 export const CONTENT_HINT_VALUES = ["default", "detail", "motion", "text"];
@@ -325,7 +327,11 @@ async function readBoardVideoCodec(rootDir, boardId) {
     const inner = parsed && typeof parsed === "object" ? (parsed.board ?? parsed) : null;
     const vc = inner?.videoCodec;
     if (typeof vc === "string" && CODEC_VALUES.includes(vc)) return vc;
-  } catch { /* missing / unreadable → null */ }
+  } catch { /* missing / unreadable → fall through to built-in add-on package */ }
+  const builtinBoard = readBuiltinBoardPackageSync(rootDir, boardId);
+  if (typeof builtinBoard?.videoCodec === "string" && CODEC_VALUES.includes(builtinBoard.videoCodec)) {
+    return builtinBoard.videoCodec;
+  }
   return null;
 }
 

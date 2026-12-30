@@ -31,7 +31,10 @@ function resolveExtensionForBoard(board, extensionsList) {
   if (addonId) {
     return extensionsList.find(ext => ext.id === addonId) || null;
   }
-  return extensionsList.find(ext => ext?.board?.id === board.id) || null;
+  return extensionsList.find(ext => (
+    ext?.board?.id === board.id
+    || (Array.isArray(ext?.boards) && ext.boards.some(b => b?.id === board.id))
+  )) || null;
 }
 
 function initSsrOutputHost() {
@@ -966,6 +969,7 @@ function initDashboardExtensionsHost() {
       cards.push({
         id: entry.id,
         kind: entry.kind || "sdk",
+        builtin: Boolean(entry.builtin),
         version: entry.version || live?.version || "",
         installedVersion: entry.installedVersion || (entry.installed || live ? (live?.version || entry.version || "") : ""),
         name: entry.name || live?.name || entry.id,
@@ -1154,6 +1158,9 @@ function initDashboardExtensionsHost() {
 
       const badges = document.createElement("div");
       badges.className = "addon-card-badges";
+      if (item.builtin) {
+        badges.append(buildBadge("Built-in", "accent"));
+      }
       if (item.kind === "board-package") {
         badges.append(buildBadge("Board package", "pkg"));
       }
@@ -1166,7 +1173,7 @@ function initDashboardExtensionsHost() {
           targetVer && targetVer !== curVer ? `Update -> ${targetVer}` : "Update available",
           "warn",
         ));
-      } else if (item.installed) {
+      } else if (item.installed && !item.builtin) {
         badges.append(buildBadge("Installed", "ok"));
       }
       if (item.localOverride) {
@@ -1301,8 +1308,8 @@ function initDashboardExtensionsHost() {
         actions.append(dlBtn);
       }
 
-      const canRemoveLocal = Boolean((item.localOverride || item.developerFolder) && state.localClient);
-      const canRemoveCatalog = Boolean(!item.localOverride && item.installed && item.managed);
+      const canRemoveLocal = Boolean(!item.builtin && (item.localOverride || item.developerFolder) && state.localClient);
+      const canRemoveCatalog = Boolean(!item.builtin && !item.localOverride && item.installed && item.managed);
       if (canRemoveLocal || canRemoveCatalog) {
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";

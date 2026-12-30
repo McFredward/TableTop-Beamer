@@ -30,6 +30,7 @@ export function createPlatformRouteHandler({
   platformService,
   extensionHost,
   extensionInstaller = null,
+  builtinAddons = null,
   isLocalControlRequest = null,
   serverBootId = null,
   canRestartServer = null,
@@ -1420,13 +1421,44 @@ export function createPlatformRouteHandler({
 
       // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}, POST /api/platform/extensions/restart
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
+        await builtinAddons?.ensureDiscovered?.();
         await extensionHost.ensureDiscovered?.();
         // Never block startup or dashboard loading on GitHub reachability:
         // trigger background check (coalesced & TTL-cached) and respond immediately.
         if (searchParams.get("check") === "1" && extensionInstaller?.triggerBackgroundUpdateCheck) {
           extensionInstaller.triggerBackgroundUpdateCheck();
         }
-        const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
+        const catalogAvailable = extensionInstaller ? await extensionInstaller.getAvailable() : [];
+        const catalogIds = new Set(catalogAvailable.map(e => e.id));
+        const builtinPackages = builtinAddons?.listBoardPackageMetas?.() || [];
+        const builtinSdkBoards = extensionHost.list()
+          .filter(ext => ext?.builtin && (ext.board || (Array.isArray(ext.boards) && ext.boards.length > 0)) && !catalogIds.has(ext.id))
+          .map(ext => ({
+            id: ext.id,
+            kind: "sdk",
+            builtin: true,
+            installed: true,
+            managed: false,
+            developerFolder: false,
+            update: false,
+            restartRequired: false,
+            requiresRestartOnUpdate: false,
+            version: ext.version || "1.0.0",
+            installedVersion: ext.version || "1.0.0",
+            name: ext.name || ext.id,
+            label: ext.name || ext.id,
+            description: ext.description || "",
+            boardId: ext.board?.id || null,
+            boardName: ext.board?.name || ext.name || ext.id,
+            boards: Array.isArray(ext.boards) ? ext.boards.map(b => ({ id: b.id, name: b.name })) : (ext.board ? [{ id: ext.board.id, name: ext.board.name }] : []),
+            models: Array.isArray(ext.models) ? ext.models : [],
+            missingRequiredModels: 0,
+          }));
+        const available = [
+          ...catalogAvailable,
+          ...builtinPackages.filter(e => !catalogIds.has(e.id)),
+          ...builtinSdkBoards,
+        ];
         const activeProgress = extensionInstaller?.getActiveProgress?.() || null;
         const checkingUpdates = Boolean(extensionInstaller?.isCheckingUpdates?.());
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;

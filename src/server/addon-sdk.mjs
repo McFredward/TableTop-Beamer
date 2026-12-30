@@ -553,52 +553,76 @@ export function validateAddonManifest(raw) {
     }
   }
 
-  if (raw.board !== undefined && raw.board !== null) {
-    if (typeof raw.board !== "object") {
-      errors.push("`board` must be an object descriptor.");
-    } else {
-      if (raw.board.id !== undefined && !EXTENSION_ID_RE.test(String(raw.board.id).trim().toLowerCase())) {
-        errors.push("`board.id` must be lowercase alphanumeric + hyphens.");
+  function validateBoardDescriptor(rawBoard, labelPrefix) {
+    if (typeof rawBoard !== "object" || rawBoard === null || Array.isArray(rawBoard)) {
+      errors.push(`\`${labelPrefix}\` must be an object descriptor.`);
+      return null;
+    }
+    const resolvedBoardId = rawBoard.id !== undefined ? String(rawBoard.id).trim().toLowerCase() : id;
+    if (rawBoard.id !== undefined && !EXTENSION_ID_RE.test(resolvedBoardId)) {
+      errors.push(`\`${labelPrefix}.id\` must be lowercase alphanumeric + hyphens.`);
+    }
+    if (rawBoard.calibrationMode !== undefined && !ALLOWED_CALIBRATION_MODES.has(String(rawBoard.calibrationMode).trim().toLowerCase())) {
+      errors.push(`\`${labelPrefix}.calibrationMode\` must be 'table' or 'board'.`);
+    }
+    if (rawBoard.imageSrc !== undefined && rawBoard.imageSrc !== null && rawBoard.imageSrc !== "") {
+      if (!normalizeAddonBoardImageSrc(id, rawBoard.imageSrc)) {
+        errors.push(`\`${labelPrefix}.imageSrc\` must start with '/extensions/${id}/' (or 'data:image/svg+xml;').`);
       }
-      if (raw.board.calibrationMode !== undefined && !ALLOWED_CALIBRATION_MODES.has(String(raw.board.calibrationMode).trim().toLowerCase())) {
-        errors.push("`board.calibrationMode` must be 'table' or 'board'.");
+    }
+    if (rawBoard.rooms !== undefined && !Array.isArray(rawBoard.rooms)) {
+      errors.push(`\`${labelPrefix}.rooms\` must be an array of room/cell definitions.`);
+    }
+    for (const fxField of ["roomFx", "insideFx", "outsideFx"]) {
+      const fx = rawBoard[fxField];
+      if (fx === undefined || fx === null) continue;
+      const list = Array.isArray(fx) ? fx : (typeof fx === "object" && Array.isArray(fx.animations) ? fx.animations : null);
+      if (!list) {
+        errors.push(`\`${labelPrefix}.${fxField}\` must be an animation profile object with an \`animations\` array (or an array of animations).`);
+        continue;
       }
-      if (raw.board.imageSrc !== undefined && raw.board.imageSrc !== null && raw.board.imageSrc !== "") {
-        if (!normalizeAddonBoardImageSrc(id, raw.board.imageSrc)) {
-          errors.push(`\`board.imageSrc\` must start with '/extensions/${id}/' (or 'data:image/svg+xml;').`);
-        }
-      }
-      if (raw.board.rooms !== undefined && !Array.isArray(raw.board.rooms)) {
-        errors.push("`board.rooms` must be an array of room/cell definitions.");
-      }
-      for (const fxField of ["roomFx", "insideFx", "outsideFx"]) {
-        const fx = raw.board[fxField];
-        if (fx === undefined || fx === null) continue;
-        const list = Array.isArray(fx) ? fx : (typeof fx === "object" && Array.isArray(fx.animations) ? fx.animations : null);
-        if (!list) {
-          errors.push(`\`board.${fxField}\` must be an animation profile object with an \`animations\` array (or an array of animations).`);
+      for (let i = 0; i < list.length; i += 1) {
+        const anim = list[i];
+        if (!anim || typeof anim !== "object") {
+          errors.push(`\`${labelPrefix}.${fxField}.animations[${i}]\` must be an object.`);
           continue;
         }
-        for (let i = 0; i < list.length; i += 1) {
-          const anim = list[i];
-          if (!anim || typeof anim !== "object") {
-            errors.push(`\`board.${fxField}.animations[${i}]\` must be an object.`);
-            continue;
+        const t = String(anim.assetType || "coded").trim().toLowerCase();
+        if (t === "gif" || t === "mp4") {
+          const exts = t === "mp4" ? [".mp4"] : [".gif"];
+          if (!isAllowedBoardAssetPath(id, anim.assetRef, exts)) {
+            errors.push(`\`${labelPrefix}.${fxField}.animations[${i}].assetRef\` must be a safe '${exts[0]}' path under '/extensions/${id}/' or '/resources/'.`);
           }
-          const t = String(anim.assetType || "coded").trim().toLowerCase();
-          if (t === "gif" || t === "mp4") {
-            const exts = t === "mp4" ? [".mp4"] : [".gif"];
-            if (!isAllowedBoardAssetPath(id, anim.assetRef, exts)) {
-              errors.push(`\`board.${fxField}.animations[${i}].assetRef\` must be a safe '${exts[0]}' path under '/extensions/${id}/' or '/resources/'.`);
+        }
+        for (const sf of SOUND_REF_FIELDS) {
+          if (anim[sf] !== undefined && anim[sf] !== null && anim[sf] !== "" && anim[sf] !== "none") {
+            if (!isAllowedBoardAssetPath(id, anim[sf], ALLOWED_AUDIO_EXTS)) {
+              errors.push(`\`${labelPrefix}.${fxField}.animations[${i}].${sf}\` must be a safe audio path under '/extensions/${id}/' or '/resources/'.`);
             }
           }
-          for (const sf of SOUND_REF_FIELDS) {
-            if (anim[sf] !== undefined && anim[sf] !== null && anim[sf] !== "" && anim[sf] !== "none") {
-              if (!isAllowedBoardAssetPath(id, anim[sf], ALLOWED_AUDIO_EXTS)) {
-                errors.push(`\`board.${fxField}.animations[${i}].${sf}\` must be a safe audio path under '/extensions/${id}/' or '/resources/'.`);
-              }
-            }
-          }
+        }
+      }
+    }
+    return resolvedBoardId;
+  }
+
+  if (raw.board !== undefined && raw.board !== null) {
+    validateBoardDescriptor(raw.board, "board");
+  }
+
+  if (raw.boards !== undefined && raw.boards !== null) {
+    if (!Array.isArray(raw.boards) || raw.boards.length === 0) {
+      errors.push("`boards` must be a non-empty array of board descriptors.");
+    } else if (raw.boards.length > 16) {
+      errors.push("`boards` cannot declare more than 16 boards.");
+    } else {
+      const seenBoardIds = new Set();
+      for (let i = 0; i < raw.boards.length; i += 1) {
+        const bid = validateBoardDescriptor(raw.boards[i], `boards[${i}]`);
+        if (bid && seenBoardIds.has(bid)) {
+          errors.push(`Duplicate board id '${bid}' in \`boards\`.`);
+        } else if (bid) {
+          seenBoardIds.add(bid);
         }
       }
     }
@@ -707,7 +731,13 @@ export function defineAddon(spec) {
     throw new Error(`Invalid add-on manifest: ${check.errors.join(" ")}`);
   }
   const id = spec.id.trim();
-  const board = spec.board ? defineAddonBoard(id, spec.board) : null;
+  const rawBoards = Array.isArray(spec.boards) && spec.boards.length > 0
+    ? spec.boards
+    : (spec.board ? [spec.board] : []);
+  const boards = rawBoards
+    .map(rawB => defineAddonBoard(id, rawB))
+    .filter(Boolean);
+  const board = boards[0] ?? null;
   const settings = defineAddonSettings(id, spec.settings, {
     name: spec.name.trim(),
     legacySettingsModule: spec.settingsModule,
@@ -725,6 +755,7 @@ export function defineAddon(spec) {
     category: String(spec.category || "game").slice(0, 32),
     actions: Array.isArray(spec.actions) ? spec.actions : [],
     board,
+    ...(boards.length > 0 ? { boards } : {}),
     settings,
     models,
     dashboardModule: normalizeAddonRoutePath(id, spec.dashboardModule),
@@ -1093,8 +1124,8 @@ export function createStaticAssetHandler({
  * Build a canonical TableTop Beamer board object for a registered add-on board.
  * Lives purely in memory (never written to `config/boards/*.json`).
  */
-export function buildVirtualAddonBoard(addonMeta) {
-  const board = addonMeta?.board;
+export function buildVirtualAddonBoard(addonMeta, boardOverride = null) {
+  const board = boardOverride || addonMeta?.board;
   if (!board) return null;
   const w = board.imageWidth || 1600;
   const h = board.imageHeight || 900;
@@ -1166,4 +1197,15 @@ export function buildVirtualAddonBoard(addonMeta) {
     roomFx,
     ...(defaultAnimations.length > 0 ? { defaultAnimations } : {}),
   };
+}
+
+/**
+ * Build canonical TableTop Beamer board objects for ALL boards declared by an
+ * add-on (`boards: [...]` or single `board: {...}`).
+ */
+export function buildVirtualAddonBoards(addonMeta) {
+  const list = Array.isArray(addonMeta?.boards) && addonMeta.boards.length > 0
+    ? addonMeta.boards
+    : (addonMeta?.board ? [addonMeta.board] : []);
+  return list.map(b => buildVirtualAddonBoard(addonMeta, b)).filter(Boolean);
 }

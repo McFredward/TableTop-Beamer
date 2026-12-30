@@ -16,7 +16,7 @@ export const UPDATE_EXIT_CODE = 75;
 
 const rootFiles = new Set(["server.mjs", "index.html", "output.html", "package.json", "package-lock.json",
   "start.sh", "start.ps1", "start.bat", "README.md", "CHANGELOG.md", "LICENCE"]);
-const distributedDirs = new Set(["src", "scripts", "public", "docs", "resources", "readme-assets"]);
+const distributedDirs = new Set(["src", "scripts", "public", "docs", "resources", "readme-assets", "builtin-addons"]);
 const configFiles = new Set(["asset-manifest.json", "camera-models.json", "global-defaults.json", "output-camera.json"]);
 const requiredFiles = ["server.mjs", "index.html", "output.html", "start.sh", "start.ps1", "package.json", "package-lock.json"];
 

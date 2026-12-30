@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import {
   ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
+  buildVirtualAddonBoards,
   createAddonStorage,
   defineAddonBoard,
   defineAddonModels,
@@ -134,6 +135,7 @@ export function createPlatformExtensionHost({
   getBoard,
   getCameraFrame = null,
   extensionsDir = null,
+  builtinAddonsDir = null,
   isExtensionDisabled = null,
   hostHelpers = {},
 }) {
@@ -239,7 +241,11 @@ export function createPlatformExtensionHost({
     const dashboardModule = normalizeExtensionRoutePath(extension.id, extension.dashboardModule);
     const settingsModule = normalizeExtensionRoutePath(extension.id, extension.settings?.board ?? extension.settingsModule);
     const outputModule = normalizeExtensionRoutePath(extension.id, extension.outputModule ?? extension.outputScript);
-    const board = extension.board ? defineAddonBoard(extension.id, extension.board) : null;
+    const rawBoards = Array.isArray(extension.boards) && extension.boards.length > 0
+      ? extension.boards
+      : (extension.board ? [extension.board] : []);
+    const boards = rawBoards.map(rawB => defineAddonBoard(extension.id, rawB)).filter(Boolean);
+    const board = boards[0] ?? null;
     const settings = defineAddonSettings(extension.id, extension.settings, {
       name: String(extension.name || extension.id).slice(0, 80),
       legacySettingsModule: settingsModule,
@@ -260,6 +266,7 @@ export function createPlatformExtensionHost({
       init: typeof extension.init === "function" ? extension.init : null,
       dispose: typeof extension.dispose === "function" ? extension.dispose : null,
       board,
+      ...(boards.length > 0 ? { boards } : {}),
       settings,
       models,
       dashboardModule,
@@ -283,7 +290,7 @@ export function createPlatformExtensionHost({
     return toPublicMeta(record);
   }
 
-  async function loadExtensionFromDir(dirPath, { expectedId = null, bustCache = false } = {}) {
+  async function loadExtensionFromDir(dirPath, { expectedId = null, bustCache = false, builtin = false } = {}) {
     const indexPath = path.join(dirPath, "index.mjs");
     if (!existsSync(indexPath)) {
       throw new Error(`Extension entrypoint not found: ${indexPath}`);
@@ -297,7 +304,7 @@ export function createPlatformExtensionHost({
     if (expectedId && ext.id !== expectedId) {
       throw new Error(`Extension exported id '${ext.id}', expected '${expectedId}'.`);
     }
-    return register({ ...ext, builtin: false });
+    return register({ ...ext, builtin: Boolean(builtin) });
   }
 
   async function unregister(extensionId) {
@@ -314,23 +321,32 @@ export function createPlatformExtensionHost({
     return true;
   }
 
+  async function scanDirForExtensions(targetDir, { builtin = false } = {}) {
+    if (!targetDir || !existsSync(targetDir)) return [];
+    const loaded = [];
+    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name.endsWith("-data")) continue;
+      if (!builtin && typeof isExtensionDisabled === "function" && isExtensionDisabled(entry.name)) continue;
+      const dirPath = path.join(targetDir, entry.name);
+      const indexPath = path.join(dirPath, "index.mjs");
+      if (!existsSync(indexPath)) continue;
+      try {
+        const meta = await loadExtensionFromDir(dirPath, { builtin });
+        loaded.push(meta.id);
+      } catch (err) {
+        console.warn(`[platform-extensions] Failed to load '${entry.name}':`, err?.message || err);
+      }
+    }
+    return loaded;
+  }
+
   function discoverDirectory(dir = extensionsDir) {
     const run = (async () => {
-      if (!dir || !existsSync(dir)) return [];
       const loaded = [];
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-        if (typeof isExtensionDisabled === "function" && isExtensionDisabled(entry.name)) continue;
-        const dirPath = path.join(dir, entry.name);
-        const indexPath = path.join(dirPath, "index.mjs");
-        if (!existsSync(indexPath)) continue;
-        try {
-          const meta = await loadExtensionFromDir(dirPath);
-          loaded.push(meta.id);
-        } catch (err) {
-          console.warn(`[platform-extensions] Failed to load '${entry.name}':`, err?.message || err);
-        }
+      if (dir === extensionsDir && builtinAddonsDir) {
+        loaded.push(...await scanDirForExtensions(builtinAddonsDir, { builtin: true }));
       }
+      loaded.push(...await scanDirForExtensions(dir, { builtin: false }));
       return loaded;
     })();
     if (dir === extensionsDir) {
@@ -352,9 +368,9 @@ export function createPlatformExtensionHost({
   function getExtensionBoards() {
     const out = [];
     for (const record of extensions.values()) {
-      if (!record.board) continue;
-      const virtualBoard = buildVirtualAddonBoard(toPublicMeta(record));
-      if (virtualBoard) out.push(virtualBoard);
+      const meta = toPublicMeta(record);
+      const virtualBoards = buildVirtualAddonBoards(meta);
+      if (virtualBoards.length) out.push(...virtualBoards);
     }
     return out;
   }
@@ -363,8 +379,12 @@ export function createPlatformExtensionHost({
     const target = String(boardId || "").trim().toLowerCase();
     if (!target) return null;
     for (const record of extensions.values()) {
-      if (record.board?.id === target) {
-        return buildVirtualAddonBoard(toPublicMeta(record));
+      const list = Array.isArray(record.boards) && record.boards.length > 0
+        ? record.boards
+        : (record.board ? [record.board] : []);
+      const match = list.find(b => b?.id === target);
+      if (match) {
+        return buildVirtualAddonBoard(toPublicMeta(record), match);
       }
     }
     return null;

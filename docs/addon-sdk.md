@@ -214,7 +214,9 @@ export default defineAddon({
 | `createSseHub({ heartbeatMs, maxClients })` | Reusable Server-Sent Events hub (`subscribe(req, res, opts)`, `broadcast(event, data)`, `clientCount()`, `closeAll()`) |
 | `readRawBody(req, { maxBytes })` / `readJsonBody(req, { maxBytes })` / `sendJson(res, status, data)` | Safe size-bounded HTTP request/response helpers (throws `statusCode: 413` on overflow, `400` on invalid JSON) |
 
-### `board` Descriptor Options
+### `board` & Multi-Board (`boards`) Descriptor Options
+
+Declare a single `board: { ... }` or multiple boards via `boards: [ { id: "my-game-a", ... }, { id: "my-game-b", ... } ]` when one add-on ships several map sides or expansions sharing the same UI, AI tab, and models.
 
 | Field | Default | Purpose |
 | --- | --- | --- |

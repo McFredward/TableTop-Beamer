@@ -250,12 +250,15 @@
   const APP_VERSION = "2.4.0";
 
   // Phase 58 hotfix (2026-06-28): per-board video codec. Mirror of the
-  // server's defaultCodecForBoard (ssr-server-rendering-config.mjs) — used
-  // to seed the Board-settings codec select for boards with no explicit
-  // `videoCodec` yet. Frostpunk → H.264; every other board → VP9. MUST stay
-  // in lockstep with the server.
+  // server's defaultCodecForBoard (ssr-server-rendering-config.mjs) — reads
+  // the board's own declared `videoCodec` ("h264" or "vp9") from BOARDS,
+  // falling back generically to "vp9" with zero hardcoded board names.
   function defaultVideoCodecForBoard(boardId) {
-    return boardId === "frostpunk" ? "h264" : "vp9";
+    const match = BOARDS.find((b) => b?.id === boardId);
+    if (match?.videoCodec === "h264" || match?.videoCodec === "vp9") {
+      return match.videoCodec;
+    }
+    return "vp9";
   }
 
   window.TT_BEAMER_CONFIG = {

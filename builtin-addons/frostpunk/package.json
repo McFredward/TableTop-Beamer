@@ -1,13 +1,16 @@
 {
-  "schema": "tt-beamer.board-import.v1",
-  "importedAt": "2026-05-21T21:17:20.426Z",
+  "schema": "tt-beamer.board-package.v4",
+  "version": "1.0.0",
+  "exportedAt": "2026-12-30T00:00:00.000Z",
+  "boardId": "frostpunk",
   "board": {
     "schema": "tt-beamer.board.v2",
     "boardId": "frostpunk",
     "metadata": {
       "name": "Frostpunk",
       "imageSrc": "/config/boards/assets/frostpunk-mpfzrpgp.png",
-      "source": "catalog-image"
+      "source": "catalog-image",
+      "subtitle": "Frostpunk: The Board Game"
     },
     "roomCatalog": [
       {
@@ -1939,5 +1942,12 @@
     "frozenRooms": {},
     "lastUsedProfileName": null,
     "videoCodec": "h264"
-  }
+  },
+  "projectionProfiles": {},
+  "boardImagePath": "config/boards/assets/frostpunk-mpfzrpgp.png",
+  "resourcePaths": [
+    "resources/animations/fire.gif",
+    "resources/animations/freeze.mp4",
+    "resources/animations/generator_boost.mp4"
+  ]
 }

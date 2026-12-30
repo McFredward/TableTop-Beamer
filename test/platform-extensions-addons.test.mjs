@@ -12,6 +12,7 @@ import { createPlatformExtensionHost } from "../src/server/platform-extensions.m
 import {
   ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
+  buildVirtualAddonBoards,
   createAddonStorage,
   createSseHub,
   createStaticAssetHandler,
@@ -23,6 +24,8 @@ import {
   sendJson,
   validateAddonManifest,
 } from "../src/server/addon-sdk.mjs";
+import { createBuiltinAddonsRegistry, readBuiltinBoardPackageSync } from "../src/server/builtin-addons.mjs";
+import { defaultCodecForBoard, resolveEffectiveCodec } from "../src/server/ssr-server-rendering-config.mjs";
 import { createAddonClientContext, ensureAddonCanvasRegistry } from "../src/app/lib/addon-sdk.js";
 import { createGenericAiTtsService } from "../src/server/platform-extensions.mjs";
 import { createPlatformService } from "../src/server/platform-service.mjs";
@@ -2684,5 +2687,117 @@ test("SDK v1.2.0 native board animations (coded, gif, mp4, audio under /extensio
     sdk.dispose();
   } finally {
     globalThis.document = prevDocument;
+  }
+});
+
+test("Phase 1 builtin-addons & multi-board SDK: Frostpunk validates as standalone Board Package, resolves assets/codec without hardcoding, and multi-board SDK add-ons load cleanly", async () => {
+  // 1. Official builtin-addons/frostpunk passes the exact same external add-on validator
+  const frostpunkDir = path.join(process.cwd(), "builtin-addons", "frostpunk");
+  const fpValidation = await validateAddonDirectory(frostpunkDir);
+  assert.equal(fpValidation.ok, true, `builtin-addons/frostpunk validation failed: ${fpValidation.errors.join("; ")}`);
+  assert.equal(fpValidation.kind, "board-package");
+  assert.equal(fpValidation.id, "frostpunk");
+
+  // 2. Builtin addons registry discovers Frostpunk, exposes board & assets safely
+  const registry = createBuiltinAddonsRegistry({ rootDir: process.cwd() });
+  await registry.discover();
+  assert.equal(registry.hasBoard("frostpunk"), true);
+  const fpBoard = registry.getBoard("frostpunk");
+  assert.equal(fpBoard.boardId, "frostpunk");
+  assert.equal(fpBoard.videoCodec, "h264");
+  assert.equal(fpBoard.roomCatalog.length, 32);
+  assert.ok(registry.resolveAssetFile("/config/boards/assets/frostpunk-mpfzrpgp.png"));
+  assert.ok(registry.resolveAssetFile("/resources/animations/freeze.mp4"));
+  assert.ok(registry.resolveAssetFile("/resources/animations/generator_boost.mp4"));
+  assert.ok(registry.listResourcePaths().includes("/resources/animations/freeze.mp4"));
+  const metas = registry.listBoardPackageMetas();
+  const fpMeta = metas.find(m => m.id === "frostpunk");
+  assert.equal(fpMeta?.builtin, true);
+  assert.equal(fpMeta?.kind, "board-package");
+  assert.equal(fpMeta?.boardId, "frostpunk");
+
+  // Synchronous fallback reader & codec resolver require ZERO hardcoded "frostpunk" check
+  assert.equal(defaultCodecForBoard("frostpunk"), "vp9", "Generic fallback must not hardcode board names");
+  assert.equal(defaultCodecForBoard("frostpunk", fpBoard), "h264", "Codec comes from board definition itself");
+  const syncBoard = readBuiltinBoardPackageSync(process.cwd(), "frostpunk");
+  assert.equal(syncBoard?.videoCodec, "h264");
+
+  // Isolated temp root containing only builtin-addons/frostpunk verifies resolveEffectiveCodec reads package.json
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-builtin-phase1-"));
+  try {
+    const tmpBuiltin = path.join(tmp, "builtin-addons", "frostpunk");
+    await mkdir(tmpBuiltin, { recursive: true });
+    await writeFile(
+      path.join(tmpBuiltin, "package.json"),
+      await readFile(path.join(frostpunkDir, "package.json"), "utf8"),
+      "utf8",
+    );
+    await mkdir(path.join(tmp, "config"), { recursive: true });
+    await writeFile(path.join(tmp, "config", "active-board.json"), JSON.stringify({ boardId: "frostpunk" }), "utf8");
+    const effective = await resolveEffectiveCodec({ rootDir: tmp });
+    assert.equal(effective, "h264");
+
+    // 3. Multi-board SDK add-on (`boards: [...]`) + builtinAddonsDir discovery
+    const multiSpec = defineAddon({
+      id: "multi-saga",
+      name: "Multi Saga",
+      version: "1.0.0",
+      boards: [
+        { id: "saga-a", name: "Saga — Side A", calibrationMode: "board", hasCustomStage: false },
+        { id: "saga-b", name: "Saga — Side B", calibrationMode: "board", hasCustomStage: false },
+      ],
+      dashboardModule: "/extensions/multi-saga/dash.js",
+      handleAction: async () => ({ ok: true }),
+    });
+    assert.equal(multiSpec.boards.length, 2);
+    assert.equal(multiSpec.board.id, "saga-a");
+    const virtuals = buildVirtualAddonBoards(multiSpec);
+    assert.deepEqual(virtuals.map(v => v.boardId), ["saga-a", "saga-b"]);
+
+    // Reject duplicate board IDs inside `boards: [...]`
+    const dupCheck = validateAddonManifest({
+      id: "multi-saga",
+      name: "Multi Saga",
+      version: "1.0.0",
+      boards: [{ id: "dup-board", name: "A" }, { id: "dup-board", name: "B" }],
+      handleAction: async () => ({}),
+    });
+    assert.equal(dupCheck.ok, false);
+    assert.ok(dupCheck.errors.some(e => e.includes("Duplicate board id")));
+
+    // Load a built-in SDK multi-board add-on from builtinAddonsDir
+    const sdkAddonDir = path.join(tmp, "builtin-addons", "multi-saga");
+    await mkdir(sdkAddonDir, { recursive: true });
+    await writeFile(
+      path.join(sdkAddonDir, "index.mjs"),
+      [
+        `import { defineAddon } from ${JSON.stringify(new URL("../src/server/addon-sdk.mjs", import.meta.url).href)};`,
+        `export default defineAddon({`,
+        `  id: "multi-saga",`,
+        `  name: "Multi Saga",`,
+        `  version: "1.0.0",`,
+        `  boards: [`,
+        `    { id: "saga-a", name: "Saga A", calibrationMode: "board", hasCustomStage: false },`,
+        `    { id: "saga-b", name: "Saga B", calibrationMode: "board", hasCustomStage: false },`,
+        `  ],`,
+        `  dashboardModule: "/extensions/multi-saga/dash.js",`,
+        `  handleAction: async () => ({ ok: true }),`,
+        `});`,
+      ].join("\n"),
+      "utf8",
+    );
+
+    const host = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => null },
+      extensionsDir: path.join(tmp, "extensions"),
+      builtinAddonsDir: path.join(tmp, "builtin-addons"),
+    });
+    const loadedIds = await host.discoverDirectory();
+    assert.deepEqual(loadedIds, ["multi-saga"]);
+    assert.deepEqual(host.getExtensionBoards().map(b => b.boardId), ["saga-a", "saga-b"]);
+    assert.equal(host.getExtensionBoard("saga-b")?.metadata?.name, "Saga B");
+    assert.equal(await host.unregister("multi-saga"), false, "Built-in add-ons cannot be unregistered");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 });

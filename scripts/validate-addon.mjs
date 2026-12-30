@@ -98,11 +98,12 @@ export async function validateAddonDirectory(targetDir) {
     const check = validateAddonManifest(manifest);
     errors.push(...check.errors);
 
-    if (!manifest.board) {
-      warnings.push("Add-on does not declare `board`. To appear in the Boards dropdown, add a `board: { id, name, ... }` descriptor.");
+    const hasDeclaredBoard = Boolean(manifest.board || (Array.isArray(manifest.boards) && manifest.boards.length > 0));
+    if (!hasDeclaredBoard) {
+      warnings.push("Add-on does not declare `board` (or `boards`). To appear in the Boards dropdown, add a `board: { id, name, ... }` descriptor.");
     }
-    if (manifest.board && !manifest.dashboardModule) {
-      errors.push("Add-on declares `board` without `dashboardModule` (`/extensions/<id>/...`).");
+    if (hasDeclaredBoard && !manifest.dashboardModule) {
+      errors.push("Add-on declares `board` / `boards` without `dashboardModule` (`/extensions/<id>/...`).");
     }
     if (manifest.openPath && !manifest.board) {
       warnings.push("Standalone `openPath` add-ons are deprecated. Register a `board` + `dashboardModule` so the add-on integrates natively inside TableTop Beamer.");
