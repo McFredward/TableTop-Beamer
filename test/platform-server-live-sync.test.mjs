@@ -527,6 +527,15 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const modal = document.getElementById("addon-store-modal");
         const panel = modal.querySelector(".as-modal");
         const tileIdsInitial = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+        const tileTitlesById = Object.fromEntries(
+          [...modal.querySelectorAll(".as-tile")].map(el => [el.dataset.addonId, el.querySelector(".as-tile-title")?.textContent?.trim() || ""]),
+        );
+        const capBadgesById = Object.fromEntries(
+          [...modal.querySelectorAll(".as-tile")].map(el => [
+            el.dataset.addonId,
+            [...el.querySelectorAll(".as-cap-chip")].map(c => c.dataset.addonCap),
+          ]),
+        );
         const versions = [...modal.querySelectorAll(".as-version-chip")].map(el => el.textContent.trim());
         const thumbRatios = [...modal.querySelectorAll(".as-tile-thumb-wrap")].map(el => {
           const r = el.getBoundingClientRect();
@@ -551,6 +560,10 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         modal.querySelector('[data-addon-filter="boardgame"]')?.click();
         const idsBoardFilter = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
 
+        // Filter by AI & Models chip
+        modal.querySelector('[data-addon-filter="ai"]')?.click();
+        const idsAiFilter = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+
         // Reset to All and test Sort dropdown (name-desc, name-asc)
         modal.querySelector('[data-addon-filter="all"]')?.click();
         const sortSel = document.getElementById("as-sort-select");
@@ -566,6 +579,16 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const idsSearch = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
         modal.querySelector(".as-search-clear-btn")?.click();
         const idsAfterClear = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+
+        // Click Nemesis tile -> opens Detail View with AI/local model info, highlights, and 4 included boards
+        modal.querySelector('.as-tile[data-addon-id="nemesis"] .as-tile-thumb')?.click();
+        const detailVisible = !document.getElementById("as-detail-pane")?.hidden;
+        const detailTitle = document.querySelector("#as-detail-pane .as-detail-title")?.textContent?.trim() || "";
+        const detailAiCount = document.querySelectorAll('#as-detail-pane [data-detail-section="ai"] .as-detail-ai-item').length;
+        const detailHighlightCount = document.querySelectorAll('#as-detail-pane [data-detail-section="highlights"] li').length;
+        const detailBoardCount = document.querySelectorAll('#as-detail-pane [data-detail-section="boards"] .as-detail-board-row').length;
+        document.getElementById("as-detail-back-btn")?.click();
+        const returnedToGrid = document.getElementById("as-detail-pane")?.hidden === true && !modal.querySelector(".as-browse-pane")?.hidden;
 
         // Switch to Installed tab (0 installed -> clean empty state with Browse Store CTA)
         modal.querySelector('[data-addon-store-tab="installed"]')?.click();
@@ -600,6 +623,8 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
 
         return {
           tileIdsInitial,
+          tileTitlesById,
+          capBadgesById,
           versions,
           thumbRatios,
           chipRadii,
@@ -610,10 +635,17 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           persistedFavs,
           idsFavFilter,
           idsBoardFilter,
+          idsAiFilter,
           idsNameDesc,
           persistedSort,
           idsSearch,
           idsAfterClear,
+          detailVisible,
+          detailTitle,
+          detailAiCount,
+          detailHighlightCount,
+          detailBoardCount,
+          returnedToGrid,
           installedEmptyTitle,
           hasGhForm,
           hasLocalForm,
@@ -629,6 +661,17 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       const closedAfterEscape = await page.evaluate(() => document.getElementById("addon-store-modal")?.hidden === true);
 
       assert.deepEqual(storeCheck.tileIdsInitial, ["frostpunk", "nemesis", "wargame"], "Store must render all 3 official add-ons");
+      assert.equal(storeCheck.tileTitlesById.nemesis, "Nemesis & Nemesis Lockdown", "Nemesis tile must use updated title");
+      assert.deepEqual(storeCheck.capBadgesById.frostpunk, [], "Frostpunk has no AI/local-model badges");
+      assert.deepEqual(storeCheck.capBadgesById.nemesis, ["local-model", "ai"], "Nemesis must show Local model and AI features badges");
+      assert.deepEqual(storeCheck.capBadgesById.wargame, ["local-gpu", "ai"], "Wargame must show Local GPU model and AI features badges");
+      assert.deepEqual(storeCheck.idsAiFilter.sort(), ["nemesis", "wargame"], "AI & Models filter chip must match AI-enabled add-ons");
+      assert.equal(storeCheck.detailVisible, true, "Clicking an add-on tile must open the Detail View");
+      assert.equal(storeCheck.detailTitle, "Nemesis & Nemesis Lockdown");
+      assert.equal(storeCheck.detailAiCount, 2, "Nemesis Detail View must list both local model and Cloud/CLI AI features");
+      assert.ok(storeCheck.detailHighlightCount >= 4, "Nemesis Detail View must list add-on highlights");
+      assert.equal(storeCheck.detailBoardCount, 4, "Nemesis Detail View must list all 4 included boards");
+      assert.equal(storeCheck.returnedToGrid, true, "Back button in Detail View must return cleanly to Store grid");
       assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.0", "v1.0.0"], "Store tiles must show clean semantic versions");
       for (const ratio of storeCheck.thumbRatios) {
         assert.ok(Math.abs(ratio - 1.6) < 0.12, `Tile thumbnail must maintain 16:10 aspect ratio (~1.6), got ${ratio}`);

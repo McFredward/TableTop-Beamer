@@ -331,12 +331,20 @@ export function createPlatformExtensionHost({
     const previewImage = (rawPreview && !rawPreview.includes("..") && (rawPreview.startsWith(`/extensions/${extension.id}/`) || rawPreview.startsWith("/config/boards/assets/")))
       ? rawPreview
       : null;
+    const longDescription = typeof extension.longDescription === "string" ? extension.longDescription.trim().slice(0, 1600) : "";
+    const highlights = Array.isArray(extension.highlights)
+      ? [...new Set(extension.highlights.map(h => (typeof h === "string" ? h.trim().slice(0, 160) : "")).filter(Boolean))].slice(0, 12)
+      : [];
+    const aiFeatures = Array.isArray(extension.aiFeatures) ? extension.aiFeatures.slice(0, 8) : [];
     const record = {
       sdkVersion: String(extension.sdkVersion || ADDON_SDK_VERSION).slice(0, 24),
       id: extension.id,
       name: String(extension.name || extension.id).slice(0, 80),
       version: String(extension.version || "1.0.0").slice(0, 24),
       description: String(extension.description || "").slice(0, 240),
+      ...(longDescription ? { longDescription } : {}),
+      ...(highlights.length ? { highlights } : {}),
+      ...(aiFeatures.length ? { aiFeatures } : {}),
       category: String(extension.category || "general").slice(0, 32),
       ...(previewImage ? { previewImage } : {}),
       actions: Array.isArray(extension.actions) ? extension.actions : [],

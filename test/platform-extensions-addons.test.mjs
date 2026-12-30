@@ -2903,14 +2903,25 @@ test("Core multi-board SDK & Board Package add-ons: standalone package codec/ass
 });
 
 test("Add-on Store catalog metadata normalization, favorites persistence, filtering, and sorting", () => {
-  // 1. Official catalog entries expose category, safe previewImage, and tags
+  // 1. Official catalog entries expose category, safe previewImage, tags, highlights, includedBoards, and aiFeatures
   assert.equal(EXTENSION_CATALOG.length, 3);
+  const nemesisEntry = EXTENSION_CATALOG.find(e => e.id === "nemesis");
+  assert.equal(nemesisEntry?.name, "Nemesis & Nemesis Lockdown");
+  assert.equal(nemesisEntry?.includedBoards?.length, 4);
+  assert.ok(nemesisEntry?.aiFeatures?.some(f => f.scope === "local-model"));
+  assert.ok(nemesisEntry?.aiFeatures?.some(f => f.scope === "cloud"));
+  const wargameEntry = EXTENSION_CATALOG.find(e => e.id === "wargame");
+  assert.match(wargameEntry?.previewImage || "", /wargame-preview\.jpg$/);
+  assert.ok(wargameEntry?.aiFeatures?.some(f => f.scope === "local-gpu"));
   for (const raw of EXTENSION_CATALOG) {
     const norm = normalizeCatalogEntry(raw);
     assert.ok(norm, `Catalog entry ${raw.id} must normalize cleanly`);
     assert.ok(norm.category === "boardgame" || norm.category === "wargame", `${raw.id} must declare valid category`);
     assert.match(norm.previewImage, /^https:\/\/raw\.githubusercontent\.com\/McFredward\//, `${raw.id} previewImage must point to official raw GitHub artwork`);
     assert.ok(Array.isArray(norm.tags) && norm.tags.length >= 2, `${raw.id} must have searchable tags`);
+    assert.ok(norm.longDescription && norm.longDescription.length > 40, `${raw.id} must provide rich longDescription for Detail View`);
+    assert.ok(Array.isArray(norm.highlights) && norm.highlights.length >= 3, `${raw.id} must provide highlights`);
+    assert.ok(Array.isArray(norm.includedBoards) && norm.includedBoards.length >= 1, `${raw.id} must provide includedBoards`);
   }
 
   // 2. normalizeCatalogEntry rejects unsafe previewImage URLs and accepts safe local/GitHub paths
@@ -2954,8 +2965,8 @@ test("Add-on Store catalog metadata normalization, favorites persistence, filter
   assert.ok(ADDON_STORE_CATEGORIES.some(c => c.id === "boardgame"));
   const sample = [
     { id: "frostpunk", name: "Frostpunk", author: "McFredward", category: "boardgame", kind: "board-package", installed: false, tags: ["survival", "hex"] },
-    { id: "nemesis", name: "Nemesis & Lockdown", author: "Alice", category: "boardgame", kind: "sdk", installed: true, managed: true, update: true, tags: ["sci-fi", "xeno ai"] },
-    { id: "wargame", name: "Wargame / RPG", author: "Zed", category: "wargame", kind: "sdk", installed: false, localOverride: true, tags: ["battlemaps", "fog of war"] },
+    { id: "nemesis", name: "Nemesis & Nemesis Lockdown", author: "Alice", category: "boardgame", kind: "sdk", installed: true, managed: true, update: true, hasLocalModel: true, hasAiFeatures: true, tags: ["sci-fi", "xeno ai"] },
+    { id: "wargame", name: "Wargame / RPG", author: "Zed", category: "wargame", kind: "sdk", installed: false, localOverride: true, hasLocalGpuAi: true, hasAiFeatures: true, tags: ["battlemaps", "fog of war"] },
   ];
 
   // Favorites first puts wargame on top even if uninstalled, then installed nemesis, then frostpunk
@@ -2976,6 +2987,7 @@ test("Add-on Store catalog metadata normalization, favorites persistence, filter
   assert.deepEqual(filterAndSortAddons(sample, { filter: "favorites", favorites: new Set(["wargame"]) }).map(x => x.id), ["wargame"]);
   assert.deepEqual(filterAndSortAddons(sample, { filter: "boardgame" }).map(x => x.id), ["nemesis", "frostpunk"]);
   assert.deepEqual(filterAndSortAddons(sample, { filter: "wargame" }).map(x => x.id), ["wargame"]);
+  assert.deepEqual(filterAndSortAddons(sample, { filter: "ai" }).map(x => x.id), ["nemesis", "wargame"]);
   assert.deepEqual(filterAndSortAddons(sample, { filter: "updates" }).map(x => x.id), ["nemesis"]);
   assert.deepEqual(filterAndSortAddons(sample, { filter: "custom" }).map(x => x.id), ["wargame"]);
   assert.deepEqual(filterAndSortAddons(sample, { tab: "installed" }).map(x => x.id), ["nemesis"]);

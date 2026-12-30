@@ -46,6 +46,11 @@ const ICONS = Object.freeze({
   download: '<path d="M12 4v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
   play: '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>',
+  cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/>',
+  sparkles: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>',
+  arrowLeft: '<path d="M19 12H5M12 19l-7-7 7-7"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
 });
 
 function createSvgIcon(pathMarkup, size = 15) {
@@ -116,6 +121,7 @@ export function filterAndSortAddons(items, {
 
     const isFav = favSet.has(String(item.id || "").toLowerCase());
     if (filter === "favorites" && !isFav) return false;
+    if (filter === "ai" && !(item.hasLocalModel || item.hasLocalGpuAi || item.hasAiFeatures || (Array.isArray(item.aiFeatures) && item.aiFeatures.length > 0))) return false;
     if (filter === "updates" && !(item.installed && item.managed && item.update && !item.restartRequired)) return false;
     if (filter === "custom" && !(item.localOverride || item.developerFolder)) return false;
     if (filter === "boardgame" && normalizeCategoryBucket(item) !== "boardgame") return false;
@@ -126,10 +132,14 @@ export function filterAndSortAddons(items, {
         item.name,
         item.id,
         item.description,
+        item.longDescription,
         item.author,
         item.repository,
         categoryDisplayLabel(item),
         ...(Array.isArray(item.tags) ? item.tags : []),
+        ...(Array.isArray(item.highlights) ? item.highlights : []),
+        ...(Array.isArray(item.includedBoards) ? item.includedBoards.map(b => `${b.name || ""} ${b.subtitle || ""}`) : []),
+        ...(Array.isArray(item.aiFeatures) ? item.aiFeatures.map(f => `${f.title || ""} ${f.scopeLabel || ""} ${f.description || ""}`) : []),
       ].filter(Boolean).join(" ").toLowerCase();
       if (!hay.includes(q)) return false;
     }
@@ -218,8 +228,9 @@ export function createAddonStoreModal({
 }) {
   let isOpen = false;
   let activeTab = "store"; // "store" | "installed" | "custom"
+  let selectedDetailId = null;
   let searchQuery = "";
-  let activeFilter = "all"; // "all" | "favorites" | "boardgame" | "wargame" | "updates" | "custom"
+  let activeFilter = "all"; // "all" | "favorites" | "boardgame" | "wargame" | "ai" | "updates" | "custom"
   let activeSort = loadSavedSort();
   const favorites = loadAddonFavorites();
   let bannerNotice = "";
@@ -232,6 +243,7 @@ export function createAddonStoreModal({
   let checkBtnEl = null;
   let bannersEl = null;
   let browsePaneEl = null;
+  let detailPaneEl = null;
   let searchInputEl = null;
   let searchClearBtnEl = null;
   let sortSelectEl = null;
@@ -369,6 +381,177 @@ export function createAddonStoreModal({
     return box;
   }
 
+  function openDetail(addonId) {
+    selectedDetailId = addonId || null;
+    render();
+    if (detailPaneEl?.parentElement) {
+      detailPaneEl.parentElement.scrollTop = 0;
+    }
+  }
+
+  function closeDetail() {
+    if (!selectedDetailId) return;
+    selectedDetailId = null;
+    render();
+  }
+
+  function buildCapabilityChips(item) {
+    const aiFeatures = Array.isArray(item.aiFeatures) ? item.aiFeatures : [];
+    const hasLocalModel = Boolean(item.hasLocalModel || aiFeatures.some(f => f.scope === "local-model") || (Array.isArray(item.models) && item.models.length > 0));
+    const hasLocalGpu = Boolean(item.hasLocalGpuAi || aiFeatures.some(f => f.scope === "local-gpu"));
+    const hasCloudOrAi = Boolean(item.hasAiFeatures || aiFeatures.length > 0);
+    if (!hasLocalModel && !hasLocalGpu && !hasCloudOrAi) return null;
+
+    const row = document.createElement("div");
+    row.className = "as-cap-row";
+    if (hasLocalModel) {
+      const chip = document.createElement("span");
+      chip.className = "as-cap-chip is-local-model";
+      chip.dataset.addonCap = "local-model";
+      chip.title = "Includes a local machine-learning model running on your PC";
+      chip.append(createSvgIcon(ICONS.cpu, 12), document.createTextNode("Local model"));
+      row.append(chip);
+    } else if (hasLocalGpu) {
+      const chip = document.createElement("span");
+      chip.className = "as-cap-chip is-local-gpu";
+      chip.dataset.addonCap = "local-gpu";
+      chip.title = "Includes optional local GPU AI models";
+      chip.append(createSvgIcon(ICONS.cpu, 12), document.createTextNode("Local GPU model"));
+      row.append(chip);
+    }
+    if (hasCloudOrAi) {
+      const chip = document.createElement("span");
+      chip.className = "as-cap-chip is-ai";
+      chip.dataset.addonCap = "ai";
+      chip.title = "Includes AI-powered features";
+      chip.append(createSvgIcon(ICONS.sparkles, 12), document.createTextNode("AI features"));
+      row.append(chip);
+    }
+    return row;
+  }
+
+  function buildTileActionControls(item, st, { isCurrentBoard, isBusy, inDetail = false } = {}) {
+    const footer = document.createElement("div");
+    footer.className = inDetail ? "as-detail-actions" : "as-tile-footer";
+    const primaryRow = document.createElement("div");
+    primaryRow.className = "as-tile-actions";
+
+    if (item.restartRequired && st.canRestart && st.localClient) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rd-btn rd-btn-primary as-tile-primary-btn";
+      btn.dataset.addonAction = "restart";
+      btn.disabled = isBusy;
+      btn.textContent = st.restarting ? "Restarting…" : "Restart now";
+      btn.addEventListener("click", (ev) => { ev.stopPropagation(); void onRestart(); });
+      primaryRow.append(btn);
+    } else if (item.update && item.managed && !item.restartRequired) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rd-btn rd-btn-primary as-tile-primary-btn";
+      btn.dataset.addonAction = "update";
+      btn.disabled = isBusy || !st.localClient;
+      btn.textContent = item.updating
+        ? "Updating…"
+        : (item.requiresRestartOnUpdate && st.canRestart ? "Update and restart" : "Update");
+      btn.addEventListener("click", (ev) => { ev.stopPropagation(); void onInstall(item, true); });
+      primaryRow.append(btn);
+    } else if (!item.installed && item.inCatalog && !item.developerFolder) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rd-btn rd-btn-primary as-tile-primary-btn";
+      btn.dataset.addonAction = "install";
+      btn.disabled = isBusy || !st.localClient;
+      btn.append(createSvgIcon(ICONS.download, 14), document.createTextNode(item.installing ? "Installing…" : "Install"));
+      btn.addEventListener("click", (ev) => { ev.stopPropagation(); void onInstall(item, false); });
+      primaryRow.append(btn);
+    } else if (item.installed && item.boardId) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = isCurrentBoard ? "rd-btn rd-btn-ghost as-tile-primary-btn" : "rd-btn rd-btn-primary as-tile-primary-btn";
+      btn.dataset.addonAction = "select-board";
+      btn.dataset.boardId = item.boardId;
+      btn.disabled = isBusy;
+      if (!isCurrentBoard) btn.append(createSvgIcon(ICONS.play, 13));
+      btn.append(document.createTextNode(isCurrentBoard ? "Active board" : "Open board"));
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onSelectBoard(item.boardId);
+        close();
+      });
+      primaryRow.append(btn);
+    } else if (item.installed) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rd-btn rd-btn-ghost as-tile-primary-btn";
+      btn.disabled = true;
+      btn.textContent = item.restartRequired ? "Restart to activate" : "Installed";
+      primaryRow.append(btn);
+    }
+
+    if (primaryRow.childElementCount > 0) {
+      footer.append(primaryRow);
+    }
+
+    const utilRow = document.createElement("div");
+    utilRow.className = "as-tile-util-row";
+
+    if (item.installed && item.boardId && ((item.update && item.managed && !item.restartRequired) || (item.restartRequired && st.canRestart && st.localClient))) {
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "rd-btn rd-btn-ghost as-tile-util-btn";
+      openBtn.disabled = isBusy;
+      openBtn.textContent = isCurrentBoard ? "Active board" : "Open board";
+      openBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onSelectBoard(item.boardId);
+        close();
+      });
+      utilRow.append(openBtn);
+    }
+
+    if (item.installed && item.models.length > 0 && item.models.some(m => !m.installed) && st.localClient) {
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "rd-btn rd-btn-ghost as-tile-util-btn";
+      dlBtn.dataset.addonAction = "download-models";
+      dlBtn.disabled = isBusy;
+      dlBtn.append(createSvgIcon(ICONS.download, 13), document.createTextNode(item.downloadingModels ? "Downloading…" : "Models"));
+      dlBtn.addEventListener("click", (ev) => { ev.stopPropagation(); void onDownloadModels(item); });
+      utilRow.append(dlBtn);
+    }
+
+    const canRemoveLocal = Boolean(!item.builtin && (item.localOverride || item.developerFolder) && st.localClient);
+    const canRemoveCatalog = Boolean(!item.builtin && !item.localOverride && item.installed && item.managed);
+    if (canRemoveLocal || canRemoveCatalog) {
+      const isArmed = st.armedRemoveId === item.id;
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = isArmed
+        ? "rd-btn rd-btn-ghost as-tile-util-btn is-danger is-armed"
+        : "rd-btn rd-btn-ghost as-tile-util-btn is-danger";
+      rmBtn.dataset.addonAction = "remove";
+      rmBtn.disabled = isBusy || !st.localClient;
+      rmBtn.append(createSvgIcon(ICONS.trash, 13), document.createTextNode(item.removing ? "Removing…" : (isArmed ? "Confirm remove" : "Remove")));
+      rmBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (st.armedRemoveId !== item.id) {
+          onArmRemove(item.id);
+          return;
+        }
+        onDisarmRemove();
+        if (canRemoveLocal) void onForgetCustom(item);
+        else void onRemove(item);
+      });
+      utilRow.append(rmBtn);
+    }
+
+    if (utilRow.childElementCount > 0) {
+      footer.append(utilRow);
+    }
+    return footer;
+  }
+
   function buildTile(item, st) {
     const isFav = favorites.has(String(item.id || "").toLowerCase());
     const allBoardIds = Array.isArray(item.boardIds) && item.boardIds.length
@@ -378,25 +561,27 @@ export function createAddonStoreModal({
     const isBusy = Boolean(item.installing || item.updating || item.downloadingModels || item.refreshing || item.removing || st.restarting);
 
     const tile = document.createElement("article");
-    tile.className = isCurrentBoard ? "as-tile is-active" : "as-tile";
+    tile.className = isCurrentBoard ? "as-tile is-active is-clickable" : "as-tile is-clickable";
     tile.dataset.addonId = item.id;
+    tile.addEventListener("click", (ev) => {
+      if (ev.target.closest("button, a")) return;
+      openDetail(item.id);
+    });
 
-    // 1. 16:10 Thumbnail area
+    // 1. 16:10 Thumbnail area (clicking opens full add-on details)
     const thumbWrap = document.createElement("div");
     thumbWrap.className = "as-tile-thumb-wrap";
 
-    const thumbEl = document.createElement(item.installed && item.boardId ? "button" : "div");
-    if (thumbEl.tagName === "BUTTON") {
-      thumbEl.type = "button";
-      thumbEl.className = "as-tile-thumb";
-      thumbEl.title = `Open ${item.boardName || item.name}`;
-      thumbEl.addEventListener("click", () => {
-        onSelectBoard(item.boardId);
-        close();
-      });
-    } else {
-      thumbEl.className = "as-tile-thumb as-tile-thumb-static";
-    }
+    const thumbEl = document.createElement("button");
+    thumbEl.type = "button";
+    thumbEl.className = "as-tile-thumb";
+    thumbEl.dataset.addonOpenDetail = item.id;
+    thumbEl.title = `View details for ${item.name}`;
+    thumbEl.setAttribute("aria-label", `View details for ${item.name}`);
+    thumbEl.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openDetail(item.id);
+    });
 
     if (item.previewImage) {
       const img = document.createElement("img");
@@ -516,10 +701,17 @@ export function createAddonStoreModal({
       link.rel = "noopener noreferrer";
       link.title = `Open ${item.repository || item.name} on GitHub`;
       link.setAttribute("aria-label", `Open ${item.name} repository on GitHub`);
+      link.addEventListener("click", (ev) => ev.stopPropagation());
       link.append(createSvgIcon(ICONS.external, 13));
       meta.append(link);
     }
     body.append(meta);
+
+    // Local Model & AI Feature badges (when declared by the add-on)
+    const capRow = buildCapabilityChips(item);
+    if (capRow) {
+      body.append(capRow);
+    }
 
     if (item.description) {
       const desc = document.createElement("p");
@@ -562,127 +754,358 @@ export function createAddonStoreModal({
       body.append(errEl);
     }
 
-    // 3. Footer actions
-    const footer = document.createElement("div");
-    footer.className = "as-tile-footer";
-    const primaryRow = document.createElement("div");
-    primaryRow.className = "as-tile-actions";
-
-    if (item.restartRequired && st.canRestart && st.localClient) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "rd-btn rd-btn-primary as-tile-primary-btn";
-      btn.dataset.addonAction = "restart";
-      btn.disabled = isBusy;
-      btn.textContent = st.restarting ? "Restarting…" : "Restart now";
-      btn.addEventListener("click", () => void onRestart());
-      primaryRow.append(btn);
-    } else if (item.update && item.managed && !item.restartRequired) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "rd-btn rd-btn-primary as-tile-primary-btn";
-      btn.dataset.addonAction = "update";
-      btn.disabled = isBusy || !st.localClient;
-      btn.textContent = item.updating
-        ? "Updating…"
-        : (item.requiresRestartOnUpdate && st.canRestart ? "Update and restart" : "Update");
-      btn.addEventListener("click", () => void onInstall(item, true));
-      primaryRow.append(btn);
-    } else if (!item.installed && item.inCatalog && !item.developerFolder) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "rd-btn rd-btn-primary as-tile-primary-btn";
-      btn.dataset.addonAction = "install";
-      btn.disabled = isBusy || !st.localClient;
-      btn.append(createSvgIcon(ICONS.download, 14), document.createTextNode(item.installing ? "Installing…" : "Install"));
-      btn.addEventListener("click", () => void onInstall(item, false));
-      primaryRow.append(btn);
-    } else if (item.installed && item.boardId) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = isCurrentBoard ? "rd-btn rd-btn-ghost as-tile-primary-btn" : "rd-btn rd-btn-primary as-tile-primary-btn";
-      btn.dataset.addonAction = "select-board";
-      btn.dataset.boardId = item.boardId;
-      btn.disabled = isBusy;
-      if (!isCurrentBoard) btn.append(createSvgIcon(ICONS.play, 13));
-      btn.append(document.createTextNode(isCurrentBoard ? "Active board" : "Open board"));
-      btn.addEventListener("click", () => {
-        onSelectBoard(item.boardId);
-        close();
-      });
-      primaryRow.append(btn);
-    } else if (item.installed) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "rd-btn rd-btn-ghost as-tile-primary-btn";
-      btn.disabled = true;
-      btn.textContent = item.restartRequired ? "Restart to activate" : "Installed";
-      primaryRow.append(btn);
-    }
-
-    if (primaryRow.childElementCount > 0) {
-      footer.append(primaryRow);
-    }
-
-    // Utility row: optional Open board (when update/restart took primary slot), Download models, Remove
-    const utilRow = document.createElement("div");
-    utilRow.className = "as-tile-util-row";
-
-    if (item.installed && item.boardId && ((item.update && item.managed && !item.restartRequired) || (item.restartRequired && st.canRestart && st.localClient))) {
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "rd-btn rd-btn-ghost as-tile-util-btn";
-      openBtn.disabled = isBusy;
-      openBtn.textContent = isCurrentBoard ? "Active board" : "Open board";
-      openBtn.addEventListener("click", () => {
-        onSelectBoard(item.boardId);
-        close();
-      });
-      utilRow.append(openBtn);
-    }
-
-    if (item.installed && item.models.length > 0 && item.models.some(m => !m.installed) && st.localClient) {
-      const dlBtn = document.createElement("button");
-      dlBtn.type = "button";
-      dlBtn.className = "rd-btn rd-btn-ghost as-tile-util-btn";
-      dlBtn.dataset.addonAction = "download-models";
-      dlBtn.disabled = isBusy;
-      dlBtn.append(createSvgIcon(ICONS.download, 13), document.createTextNode(item.downloadingModels ? "Downloading…" : "Models"));
-      dlBtn.addEventListener("click", () => void onDownloadModels(item));
-      utilRow.append(dlBtn);
-    }
-
-    const canRemoveLocal = Boolean(!item.builtin && (item.localOverride || item.developerFolder) && st.localClient);
-    const canRemoveCatalog = Boolean(!item.builtin && !item.localOverride && item.installed && item.managed);
-    if (canRemoveLocal || canRemoveCatalog) {
-      const isArmed = st.armedRemoveId === item.id;
-      const rmBtn = document.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = isArmed
-        ? "rd-btn rd-btn-ghost as-tile-util-btn is-danger is-armed"
-        : "rd-btn rd-btn-ghost as-tile-util-btn is-danger";
-      rmBtn.dataset.addonAction = "remove";
-      rmBtn.disabled = isBusy || !st.localClient;
-      rmBtn.append(createSvgIcon(ICONS.trash, 13), document.createTextNode(item.removing ? "Removing…" : (isArmed ? "Confirm remove" : "Remove")));
-      rmBtn.addEventListener("click", () => {
-        if (st.armedRemoveId !== item.id) {
-          onArmRemove(item.id);
-          return;
-        }
-        onDisarmRemove();
-        if (canRemoveLocal) void onForgetCustom(item);
-        else void onRemove(item);
-      });
-      utilRow.append(rmBtn);
-    }
-
-    if (utilRow.childElementCount > 0) {
-      footer.append(utilRow);
-    }
-
-    body.append(footer);
+    body.append(buildTileActionControls(item, st, { isCurrentBoard, isBusy, inDetail: false }));
     tile.append(body);
     return tile;
+  }
+
+  function renderDetailView(item, st) {
+    if (!detailPaneEl) return;
+    detailPaneEl.replaceChildren();
+    const isFav = favorites.has(String(item.id || "").toLowerCase());
+    const allBoardIds = Array.isArray(item.boardIds) && item.boardIds.length
+      ? item.boardIds
+      : (item.boardId ? [item.boardId] : []);
+    const isCurrentBoard = Boolean(item.installed && st.activeBoardId && allBoardIds.includes(st.activeBoardId));
+    const isBusy = Boolean(item.installing || item.updating || item.downloadingModels || item.refreshing || item.removing || st.restarting);
+
+    // Top bar: Back + Favorite + GitHub
+    const topBar = document.createElement("div");
+    topBar.className = "as-detail-topbar";
+
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.id = "as-detail-back-btn";
+    backBtn.className = "rd-btn rd-btn-ghost";
+    backBtn.append(createSvgIcon(ICONS.arrowLeft, 15), document.createTextNode(activeTab === "installed" ? "Back to Installed" : "Back to Store"));
+    backBtn.addEventListener("click", () => closeDetail());
+
+    const topRight = document.createElement("div");
+    topRight.className = "as-detail-topbar-right";
+
+    const favBtn = document.createElement("button");
+    favBtn.type = "button";
+    favBtn.className = isFav ? "rd-btn rd-btn-ghost as-detail-fav-btn is-fav" : "rd-btn rd-btn-ghost as-detail-fav-btn";
+    favBtn.dataset.addonDetailFav = item.id;
+    favBtn.setAttribute("aria-pressed", String(isFav));
+    favBtn.append(
+      createSvgIcon(isFav ? ICONS.starFilled : ICONS.starOutline, 14),
+      document.createTextNode(isFav ? "Favorited" : "Favorite"),
+    );
+    favBtn.addEventListener("click", () => toggleFavorite(item.id));
+    topRight.append(favBtn);
+
+    if (item.homepage) {
+      const ghLink = document.createElement("a");
+      ghLink.className = "rd-btn rd-btn-ghost";
+      ghLink.href = item.homepage;
+      ghLink.target = "_blank";
+      ghLink.rel = "noopener noreferrer";
+      ghLink.append(createSvgIcon(ICONS.github, 14), document.createTextNode("GitHub"), createSvgIcon(ICONS.external, 12));
+      topRight.append(ghLink);
+    }
+
+    topBar.append(backBtn, topRight);
+    detailPaneEl.append(topBar);
+
+    // Hero card: 16:10 artwork left + summary & actions right
+    const hero = document.createElement("section");
+    hero.className = "as-detail-hero";
+    hero.dataset.addonDetailId = item.id;
+
+    const media = document.createElement("div");
+    media.className = "as-detail-media";
+    if (item.previewImage) {
+      const img = document.createElement("img");
+      img.src = item.previewImage;
+      img.alt = `${item.name} preview`;
+      img.addEventListener("error", () => {
+        img.replaceWith(buildFallbackThumbPlaceholder(item));
+      }, { once: true });
+      media.append(img);
+    } else {
+      media.append(buildFallbackThumbPlaceholder(item));
+    }
+
+    const badges = document.createElement("div");
+    badges.className = "as-tile-badges";
+    if (isCurrentBoard) {
+      const b = document.createElement("span");
+      b.className = "as-badge is-live";
+      b.textContent = "Active";
+      badges.append(b);
+    } else if (item.restartRequired) {
+      const b = document.createElement("span");
+      b.className = "as-badge is-warn";
+      b.textContent = "Restart required";
+      badges.append(b);
+    } else if (item.update && item.managed) {
+      const b = document.createElement("span");
+      b.className = "as-badge is-warn";
+      b.textContent = `Update ${formatUpdateDelta(item)}`;
+      badges.append(b);
+    } else if (item.installed) {
+      const b = document.createElement("span");
+      b.className = "as-badge is-installed";
+      b.textContent = "Installed";
+      badges.append(b);
+    }
+    if (item.localOverride) {
+      const b = document.createElement("span");
+      b.className = "as-badge is-custom";
+      b.textContent = "Custom";
+      badges.append(b);
+    }
+    if (item.ref && item.ref !== "main") {
+      const b = document.createElement("span");
+      b.className = "as-badge";
+      b.textContent = item.ref;
+      badges.append(b);
+    }
+    media.append(badges);
+
+    const summary = document.createElement("div");
+    summary.className = "as-detail-summary";
+
+    const headRow = document.createElement("div");
+    headRow.className = "as-detail-title-row";
+    const h3 = document.createElement("h3");
+    h3.className = "as-detail-title";
+    h3.textContent = item.name;
+    headRow.append(h3);
+    const verStr = formatVersionPill(item.installed ? (item.installedVersion || item.version) : item.version);
+    if (verStr) {
+      const ver = document.createElement("span");
+      ver.className = "as-version-chip";
+      ver.textContent = verStr;
+      headRow.append(ver);
+    }
+    summary.append(headRow);
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "as-tile-meta";
+    const catPill = document.createElement("span");
+    catPill.className = "as-meta-cat";
+    catPill.textContent = categoryDisplayLabel(item);
+    metaRow.append(catPill);
+    if (item.author) {
+      const auth = document.createElement("span");
+      auth.className = "as-meta-author";
+      auth.textContent = `by ${item.author}`;
+      metaRow.append(auth);
+    }
+    if (item.repository) {
+      const repoSpan = document.createElement("span");
+      repoSpan.className = "as-detail-repo";
+      repoSpan.textContent = item.author ? `· ${item.repository}` : item.repository;
+      metaRow.append(repoSpan);
+    } else if (item.localPath) {
+      const lp = document.createElement("span");
+      lp.className = "as-detail-repo";
+      lp.textContent = item.author ? `· ${item.localPath}` : item.localPath;
+      metaRow.append(lp);
+    }
+    summary.append(metaRow);
+
+    const capRow = buildCapabilityChips(item);
+    if (capRow) summary.append(capRow);
+
+    const fullDesc = document.createElement("p");
+    fullDesc.className = "as-detail-desc";
+    fullDesc.textContent = item.longDescription || item.description || "No description provided.";
+    summary.append(fullDesc);
+
+    const activeProgress = item.progress
+      || (item.installing || item.updating || item.downloadingModels
+        ? {
+          label: item.downloadingModels
+            ? `Downloading models for ${item.name}…`
+            : (item.updating ? `Updating ${item.name}…` : `Installing ${item.name}…`),
+          detail: "",
+          percent: null,
+        }
+        : null);
+    if (activeProgress) {
+      summary.append(buildProgressBox(activeProgress));
+    }
+
+    const cardErr = st.errorsById?.get(item.id);
+    if (cardErr) {
+      const errEl = document.createElement("div");
+      errEl.className = "as-tile-error";
+      errEl.setAttribute("role", "alert");
+      errEl.textContent = cardErr;
+      summary.append(errEl);
+    }
+
+    summary.append(buildTileActionControls(item, st, { isCurrentBoard, isBusy, inDetail: true }));
+
+    hero.append(media, summary);
+    detailPaneEl.append(hero);
+
+    // Structured info sections grid
+    const sectionsGrid = document.createElement("div");
+    sectionsGrid.className = "as-detail-sections";
+
+    // Section A: AI & Local Models
+    const aiFeatures = Array.isArray(item.aiFeatures) ? item.aiFeatures : [];
+    const declaredModels = Array.isArray(item.models) ? item.models : [];
+    if (aiFeatures.length > 0 || declaredModels.length > 0) {
+      const sec = document.createElement("section");
+      sec.className = "as-detail-section";
+      sec.dataset.detailSection = "ai";
+      const sh = document.createElement("h4");
+      sh.append(createSvgIcon(ICONS.sparkles, 15), document.createTextNode("AI & Local Models"));
+      sec.append(sh);
+
+      const list = document.createElement("div");
+      list.className = "as-detail-ai-list";
+      for (const feat of aiFeatures) {
+        const card = document.createElement("div");
+        card.className = "as-detail-ai-item";
+        const fHead = document.createElement("div");
+        fHead.className = "as-detail-ai-head";
+        const fTitle = document.createElement("strong");
+        fTitle.textContent = feat.title;
+        fHead.append(fTitle);
+
+        const scopeChip = document.createElement("span");
+        scopeChip.className = `as-cap-chip is-${feat.scope === "local-model" ? "local-model" : (feat.scope === "local-gpu" ? "local-gpu" : "ai")}`;
+        scopeChip.append(
+          createSvgIcon(feat.scope === "cloud" ? ICONS.sparkles : ICONS.cpu, 11),
+          document.createTextNode(feat.scopeLabel || (feat.scope === "local-model" ? "Local model" : (feat.scope === "local-gpu" ? "Local GPU model" : "Cloud / CLI AI"))),
+        );
+        fHead.append(scopeChip);
+
+        if (feat.optional) {
+          const optChip = document.createElement("span");
+          optChip.className = "as-detail-opt-chip";
+          optChip.textContent = "Optional";
+          fHead.append(optChip);
+        }
+        card.append(fHead);
+
+        if (feat.description) {
+          const fp = document.createElement("p");
+          fp.textContent = feat.description;
+          card.append(fp);
+        }
+        list.append(card);
+      }
+
+      if (declaredModels.length > 0) {
+        const modelsBox = document.createElement("div");
+        modelsBox.className = "as-detail-models-box";
+        for (const m of declaredModels) {
+          const mRow = document.createElement("div");
+          mRow.className = "as-detail-model-row";
+          const mName = document.createElement("span");
+          mName.textContent = m.name || m.fileName || m.id;
+          const mStatus = document.createElement("span");
+          mStatus.className = m.installed ? "as-detail-model-status is-ready" : "as-detail-model-status";
+          mStatus.textContent = m.installed ? "Downloaded" : (m.required ? "Download required" : "Optional download");
+          mRow.append(mName, mStatus);
+          modelsBox.append(mRow);
+        }
+        list.append(modelsBox);
+      }
+
+      sec.append(list);
+      sectionsGrid.append(sec);
+    }
+
+    // Section B: Highlights / Features
+    const highlights = Array.isArray(item.highlights) ? item.highlights : [];
+    if (highlights.length > 0) {
+      const sec = document.createElement("section");
+      sec.className = "as-detail-section";
+      sec.dataset.detailSection = "highlights";
+      const sh = document.createElement("h4");
+      sh.append(createSvgIcon(ICONS.info, 15), document.createTextNode("Features & Highlights"));
+      sec.append(sh);
+
+      const ul = document.createElement("ul");
+      ul.className = "as-detail-highlights";
+      for (const h of highlights) {
+        const li = document.createElement("li");
+        li.append(createSvgIcon(ICONS.check, 14), document.createTextNode(h));
+        ul.append(li);
+      }
+      sec.append(ul);
+      sectionsGrid.append(sec);
+    }
+
+    // Section C: Included Boards
+    const includedBoards = Array.isArray(item.includedBoards) ? item.includedBoards : [];
+    if (includedBoards.length > 0) {
+      const sec = document.createElement("section");
+      sec.className = "as-detail-section";
+      sec.dataset.detailSection = "boards";
+      const sh = document.createElement("h4");
+      sh.append(createSvgIcon(ICONS.installed, 15), document.createTextNode(`Included Boards (${includedBoards.length})`));
+      sec.append(sh);
+
+      const list = document.createElement("div");
+      list.className = "as-detail-boards-list";
+      for (const b of includedBoards) {
+        const row = document.createElement("div");
+        row.className = "as-detail-board-row";
+        const info = document.createElement("div");
+        info.className = "as-detail-board-info";
+        const bn = document.createElement("strong");
+        bn.textContent = b.name || b.id;
+        info.append(bn);
+        if (b.subtitle) {
+          const bs = document.createElement("span");
+          bs.textContent = b.subtitle;
+          info.append(bs);
+        }
+        row.append(info);
+        if (item.installed && b.id) {
+          const isThisActive = st.activeBoardId === b.id;
+          const openB = document.createElement("button");
+          openB.type = "button";
+          openB.className = isThisActive ? "rd-btn rd-btn-ghost as-mini-btn" : "rd-btn rd-btn-primary as-mini-btn";
+          openB.disabled = isBusy;
+          openB.textContent = isThisActive ? "Active" : "Open";
+          openB.addEventListener("click", () => {
+            onSelectBoard(b.id);
+            close();
+          });
+          row.append(openB);
+        }
+        list.append(row);
+      }
+      sec.append(list);
+      sectionsGrid.append(sec);
+    }
+
+    if (sectionsGrid.childElementCount > 0) {
+      detailPaneEl.append(sectionsGrid);
+    }
+
+    // Tags footer
+    const tags = Array.isArray(item.tags) ? item.tags : [];
+    if (tags.length > 0) {
+      const tagsRow = document.createElement("div");
+      tagsRow.className = "as-detail-tags";
+      for (const t of tags) {
+        const tBtn = document.createElement("button");
+        tBtn.type = "button";
+        tBtn.className = "as-detail-tag";
+        tBtn.textContent = `#${t}`;
+        tBtn.addEventListener("click", () => {
+          searchQuery = t;
+          if (searchInputEl) searchInputEl.value = t;
+          activeFilter = "all";
+          selectedDetailId = null;
+          if (activeTab === "custom") activeTab = "store";
+          render();
+        });
+        tagsRow.append(tBtn);
+      }
+      detailPaneEl.append(tagsRow);
+    }
   }
 
   function renderBanners() {
@@ -795,6 +1218,7 @@ export function createAddonStoreModal({
     filterStripEl.replaceChildren();
     const baseCards = activeTab === "installed" ? cards.filter(c => c.installed) : cards;
     const favCount = baseCards.filter(c => favorites.has(String(c.id || "").toLowerCase())).length;
+    const aiCount = baseCards.filter(c => Boolean(c.hasLocalModel || c.hasLocalGpuAi || c.hasAiFeatures || (Array.isArray(c.aiFeatures) && c.aiFeatures.length > 0))).length;
     const updateCount = baseCards.filter(c => c.installed && c.managed && c.update && !c.restartRequired).length;
     const customCount = baseCards.filter(c => c.localOverride || c.developerFolder).length;
 
@@ -806,6 +1230,9 @@ export function createAddonStoreModal({
         label: `${cat.label} (${baseCards.filter(c => normalizeCategoryBucket(c) === cat.id).length})`,
       })),
     ];
+    if (aiCount > 0) {
+      chips.push({ id: "ai", label: `AI & Models (${aiCount})`, icon: ICONS.sparkles });
+    }
     if (updateCount > 0) {
       chips.push({ id: "updates", label: `Updates (${updateCount})` });
     }
@@ -990,6 +1417,7 @@ export function createAddonStoreModal({
       btn.append(lbl);
       btn.addEventListener("click", () => {
         activeTab = spec.id;
+        selectedDetailId = null;
         render();
       });
       tabBtns[spec.id] = btn;
@@ -1317,7 +1745,12 @@ export function createAddonStoreModal({
     customListHostEl.className = "as-custom-list-host";
     customPaneEl.append(customRemoteNoticeEl, customGrid, customListHostEl);
 
-    body.append(browsePaneEl, customPaneEl);
+    detailPaneEl = document.createElement("div");
+    detailPaneEl.className = "as-detail-pane";
+    detailPaneEl.id = "as-detail-pane";
+    detailPaneEl.hidden = true;
+
+    body.append(browsePaneEl, detailPaneEl, customPaneEl);
     modal.append(header, bannersEl, body);
     backdrop.append(modal);
     document.body.append(backdrop);
@@ -1359,11 +1792,20 @@ export function createAddonStoreModal({
 
     renderBanners();
 
-    const isCustomTab = activeTab === "custom";
-    if (browsePaneEl) browsePaneEl.hidden = isCustomTab;
+    const detailItem = selectedDetailId ? cards.find(c => c.id === selectedDetailId) || null : null;
+    if (selectedDetailId && !detailItem) {
+      selectedDetailId = null;
+    }
+
+    const isCustomTab = !detailItem && activeTab === "custom";
+    const isDetailView = Boolean(detailItem);
+    if (browsePaneEl) browsePaneEl.hidden = isCustomTab || isDetailView;
+    if (detailPaneEl) detailPaneEl.hidden = !isDetailView;
     if (customPaneEl) customPaneEl.hidden = !isCustomTab;
 
-    if (isCustomTab) {
+    if (isDetailView) {
+      renderDetailView(detailItem, st);
+    } else if (isCustomTab) {
       syncCustomFormStates();
       renderCustomList(st);
     } else {
@@ -1376,14 +1818,19 @@ export function createAddonStoreModal({
     // Let top-level native <dialog> (like update dialog) handle Escape first
     if (document.querySelector("dialog[open]")) return;
     ev.preventDefault();
+    if (selectedDetailId) {
+      closeDetail();
+      return;
+    }
     close();
   }
 
-  function open({ tab = "store" } = {}) {
+  function open({ tab = "store", detailId = null } = {}) {
     ensureModal();
     if (tab === "store" || tab === "installed" || tab === "custom") {
       activeTab = tab;
     }
+    selectedDetailId = detailId || null;
     if (!isOpen) {
       isOpen = true;
       backdropEl.hidden = false;
@@ -1391,7 +1838,9 @@ export function createAddonStoreModal({
       onOpen?.();
     }
     render();
-    if (activeTab === "custom") {
+    if (selectedDetailId) {
+      document.getElementById("as-detail-back-btn")?.focus();
+    } else if (activeTab === "custom") {
       customGithubUrlEl?.focus();
     } else {
       searchInputEl?.focus();
@@ -1403,6 +1852,7 @@ export function createAddonStoreModal({
     const st = getState();
     if (st.addingCustom || st.addingLocal || st.restarting) return;
     isOpen = false;
+    selectedDetailId = null;
     if (backdropEl) backdropEl.hidden = true;
     window.removeEventListener("keydown", onGlobalKeyDown);
     onClose?.();

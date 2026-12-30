@@ -1359,12 +1359,71 @@ export function createExtensionInstaller({
         || (typeof liveExt?.category === "string" && liveExt.category.trim() ? liveExt.category.trim().toLowerCase() : "")
         || (kind === "board-package" ? "boardgame" : "other");
       const tags = Array.isArray(entry.tags) ? entry.tags : [];
+      const longDescription = liveExt?.longDescription || entry.longDescription || "";
+      const highlights = (Array.isArray(liveExt?.highlights) && liveExt.highlights.length)
+        ? liveExt.highlights
+        : (Array.isArray(entry.highlights) ? entry.highlights : []);
+      const liveBoardsList = Array.isArray(liveExt?.boards) && liveExt.boards.length
+        ? liveExt.boards.map(b => ({ id: b.id, name: b.name || b.id, ...(b.subtitle ? { subtitle: b.subtitle } : {}) }))
+        : (liveExt?.board ? [{ id: liveExt.board.id, name: liveExt.board.name || liveExt.board.id, ...(liveExt.board.subtitle ? { subtitle: liveExt.board.subtitle } : {}) }] : []);
+      const includedBoards = liveBoardsList.length
+        ? liveBoardsList
+        : (Array.isArray(entry.includedBoards) && entry.includedBoards.length
+          ? entry.includedBoards
+          : (boardPackageState?.boardId ? [{ id: boardPackageState.boardId, name: boardPackageState.boardName || entry.name }] : []));
+      let aiFeatures = (Array.isArray(liveExt?.aiFeatures) && liveExt.aiFeatures.length)
+        ? liveExt.aiFeatures
+        : (Array.isArray(entry.aiFeatures) ? entry.aiFeatures : []);
+      if (aiFeatures.length === 0 && liveExt) {
+        const derived = [];
+        if (Array.isArray(liveExt.settings?.aiModules)) {
+          for (const mod of liveExt.settings.aiModules) {
+            if (!mod?.title) continue;
+            const sk = String(mod.scopeKind || "").toLowerCase();
+            const scope = sk === "gpu" ? "local-gpu" : (sk === "local" ? "local-model" : "cloud");
+            derived.push({
+              title: mod.title,
+              ...(mod.subtitle ? { description: mod.subtitle } : {}),
+              scope,
+              scopeLabel: mod.scopeLabel || (scope === "local-gpu" ? "Local GPU model" : (scope === "local-model" ? "Local model" : "Cloud / CLI AI")),
+            });
+          }
+        } else if (liveExt.settings?.ai) {
+          derived.push({
+            title: liveExt.settings.ai.title || `${entry.name} AI`,
+            scope: "cloud",
+            scopeLabel: "Cloud / CLI AI",
+          });
+        }
+        if ((models.length > 0 || (Array.isArray(liveExt.cameraModels) && liveExt.cameraModels.length > 0))
+          && !derived.some(f => f.scope === "local-model" || f.scope === "local-gpu")) {
+          derived.unshift({
+            title: "Local Recognition Model",
+            description: "Includes a local machine-learning model running on your PC.",
+            scope: "local-model",
+            scopeLabel: "Local model",
+          });
+        }
+        aiFeatures = derived;
+      }
+      const hasLocalModel = aiFeatures.some(f => f.scope === "local-model")
+        || models.length > 0
+        || (Array.isArray(liveExt?.cameraModels) && liveExt.cameraModels.length > 0);
+      const hasLocalGpuAi = aiFeatures.some(f => f.scope === "local-gpu");
+      const hasAiFeatures = aiFeatures.length > 0;
       results.push({
         id: entry.id,
         kind,
         category,
         tags,
         previewImage,
+        ...(longDescription ? { longDescription } : {}),
+        ...(highlights.length ? { highlights } : {}),
+        ...(includedBoards.length ? { includedBoards } : {}),
+        ...(aiFeatures.length ? { aiFeatures } : {}),
+        hasLocalModel,
+        hasLocalGpuAi,
+        hasAiFeatures,
         version,
         installedVersion: installed ? installedVersion : null,
         label: entry.label,

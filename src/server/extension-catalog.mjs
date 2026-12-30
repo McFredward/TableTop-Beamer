@@ -108,23 +108,62 @@ export const EXTENSION_CATALOG = Object.freeze([
     label: "Frostpunk",
     name: "Frostpunk",
     description: "Frostpunk: The Board Game board layout, hex zones, generator heat and blizzard animations, and audio effects.",
+    longDescription: "Complete tabletop projection package for Frostpunk: The Board Game. Includes mapped hex zones around the central Generator, heat-level glow and snowstorm overlays, ambient blizzard soundscapes, and ready-to-trigger room and play-area animations.",
     author: "McFredward",
     repository: "McFredward/tt-beamer-addon-frostpunk",
     previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-frostpunk/main/config/boards/assets/frostpunk-mpfzrpgp.png",
     tags: ["board game", "survival", "hex", "animations"],
+    includedBoards: [
+      { id: "frostpunk", name: "Frostpunk: The Board Game" },
+    ],
+    highlights: [
+      "Pre-mapped hex zones and central Generator area",
+      "Coded generator heat, snow, and blizzard animations",
+      "Bundled storm and atmosphere sound effects",
+      "Hot-installable Board Package (no server restart required)",
+    ],
+    aiFeatures: [],
   },
   {
     id: "nemesis",
     kind: "sdk",
     category: "boardgame",
     version: "1.0.0",
-    label: "Nemesis & Lockdown",
-    name: "Nemesis & Lockdown",
-    description: "Nemesis (Boards A/B) and Nemesis: Lockdown (Boards A/B) with camera piece recognition, ship ambience, and AI Intruder Player.",
+    label: "Nemesis & Nemesis Lockdown",
+    name: "Nemesis & Nemesis Lockdown",
+    description: "Nemesis (Boards A/B) and Nemesis: Lockdown (Boards A/B) with local camera piece recognition, ship ambience, and AI Intruder Player.",
+    longDescription: "Full SDK add-on for Nemesis and Nemesis: Lockdown across all four official board sides. Combines automated fire, malfunction, slime, power-section, and ship-ambience projection effects with a local overhead camera vision model and an optional AI Intruder Player.",
     author: "McFredward",
     repository: "McFredward/tt-beamer-addon-nemesis",
     previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-nemesis/main/config/boards/assets/nemesis-board-b-mosj50c8.jpg",
-    tags: ["board game", "sci-fi", "camera ai", "xeno ai"],
+    tags: ["board game", "sci-fi", "camera ai", "local model", "xeno ai"],
+    includedBoards: [
+      { id: "nemesis-board-a", name: "Nemesis (Board A)", subtitle: "Original ship layout" },
+      { id: "nemesis-board-b", name: "Nemesis (Board B)", subtitle: "Alternate ship layout" },
+      { id: "nemesis-lockdown-a", name: "Nemesis: Lockdown (Board A)", subtitle: "Mars facility · Side A" },
+      { id: "nemesis-lockdown-b", name: "Nemesis: Lockdown (Board B)", subtitle: "Mars facility · Side B" },
+    ],
+    highlights: [
+      "All 4 official boards (Nemesis A/B and Nemesis: Lockdown A/B)",
+      "Fire, malfunction, slime, power-section, and corridor animations",
+      "Dynamic ship ambience and event sound engine",
+      "Custom Nemesis HUD and automated camera trigger rules",
+    ],
+    aiFeatures: [
+      {
+        title: "Camera Piece Recognition",
+        description: "Local vision model detects fire, malfunction, noise, intruder, and player tokens on the board to trigger projection effects automatically.",
+        scope: "local-model",
+        scopeLabel: "Local model",
+      },
+      {
+        title: "AI Intruder Player (Xeno AI)",
+        description: "Optional AI opponent and voice narrator supporting Claude Code, Codex, Antigravity, or API keys.",
+        scope: "cloud",
+        scopeLabel: "Cloud / CLI AI",
+        optional: true,
+      },
+    ],
   },
   {
     id: "wargame",
@@ -134,14 +173,94 @@ export const EXTENSION_CATALOG = Object.freeze([
     label: "Wargame / RPG",
     name: "Wargame / RPG",
     description: "Modular tabletop mode for wargames and RPG battlemaps with table calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, rulers, and Battlemap Library.",
+    longDescription: "Transforms any dining or gaming table into a dynamic Tabletop RPG battlemap and miniature wargaming surface. Includes full-table calibration (rectangular, round, or oval tables), interactive Fog of War, WebGL2 FX brushes, 3D terrain cutouts, range & Line-of-Sight rulers, and optional local GPU AI battlemap tools.",
     author: "McFredward",
     repository: "McFredward/tt-beamer-addon-wargame",
-    previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-wargame/main/config/boards/assets/wargame-preview.svg",
-    tags: ["wargame", "rpg", "battlemaps", "fog of war"],
+    previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-wargame/main/config/boards/assets/wargame-preview.jpg",
+    tags: ["wargame", "rpg", "battlemaps", "fog of war", "local gpu ai"],
+    includedBoards: [
+      { id: "wargame", name: "Wargame / RPG", subtitle: "Full-table battlemap & wargaming mode" },
+    ],
+    highlights: [
+      "Automatic and manual full-table calibration (rectangular, round, oval)",
+      "Interactive Fog of War, WebGL2 FX brushes (fire, water, poison, magic)",
+      "Measurement rulers, Line-of-Sight checks, tactical stamps, and terrain cutouts",
+      "Built-in Battlemap Library supporting static images and animated video maps",
+    ],
+    aiFeatures: [
+      {
+        title: "Battlemap Animator (Image-to-Video)",
+        description: "Turns static RPG or wargame battlemaps into seamless looping projected videos directly on your GPU.",
+        scope: "local-gpu",
+        scopeLabel: "Local GPU model",
+        optional: true,
+      },
+      {
+        title: "Battlemap Create & Edit (Inpainting)",
+        description: "Generate new top-down battlemaps from prompts or paint localized AI edits directly onto existing maps.",
+        scope: "local-gpu",
+        scopeLabel: "Local GPU model",
+        optional: true,
+      },
+    ],
   },
 ]);
 
 const VALID_ADDON_CATEGORIES = new Set(["boardgame", "wargame", "rpg", "utility", "other"]);
+const VALID_AI_FEATURE_SCOPES = new Set(["local-model", "local-gpu", "cloud"]);
+
+function normalizeHighlightsList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(
+    raw
+      .map(item => (typeof item === "string" ? item.trim().slice(0, 160) : ""))
+      .filter(Boolean),
+  )].slice(0, 12);
+}
+
+function normalizeIncludedBoardsList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const b of raw) {
+    if (!b || typeof b !== "object") continue;
+    const id = typeof b.id === "string" ? b.id.trim().slice(0, 64) : "";
+    const name = typeof b.name === "string" ? b.name.trim().slice(0, 80) : id;
+    if (!name) continue;
+    const key = (id || name).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const subtitle = typeof b.subtitle === "string" ? b.subtitle.trim().slice(0, 100) : "";
+    out.push({ ...(id ? { id } : {}), name, ...(subtitle ? { subtitle } : {}) });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function normalizeAiFeaturesList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const title = typeof item.title === "string" ? item.title.trim().slice(0, 80) : "";
+    if (!title) continue;
+    const rawScope = typeof item.scope === "string" ? item.scope.trim().toLowerCase() : "cloud";
+    const scope = VALID_AI_FEATURE_SCOPES.has(rawScope) ? rawScope : "cloud";
+    const description = typeof item.description === "string" ? item.description.trim().slice(0, 260) : "";
+    const scopeLabel = typeof item.scopeLabel === "string" && item.scopeLabel.trim()
+      ? item.scopeLabel.trim().slice(0, 40)
+      : (scope === "local-model" ? "Local model" : (scope === "local-gpu" ? "Local GPU model" : "Cloud / CLI AI"));
+    out.push({
+      title,
+      ...(description ? { description } : {}),
+      scope,
+      scopeLabel,
+      ...(item.optional === true ? { optional: true } : {}),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 function normalizePreviewImageUrl(raw) {
   if (typeof raw !== "string") return "";
@@ -190,6 +309,10 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   const tags = Array.isArray(raw.tags)
     ? [...new Set(raw.tags.map(t => (typeof t === "string" ? t.trim().toLowerCase().slice(0, 32) : "")).filter(Boolean))].slice(0, 8)
     : [];
+  const longDescription = typeof raw.longDescription === "string" ? raw.longDescription.trim().slice(0, 1600) : "";
+  const highlights = normalizeHighlightsList(raw.highlights);
+  const includedBoards = normalizeIncludedBoardsList(raw.includedBoards);
+  const aiFeatures = normalizeAiFeaturesList(raw.aiFeatures);
   const version = normalizeAddonVersion(raw.version);
   const entry = {
     id,
@@ -198,6 +321,10 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
     ...(version ? { version } : {}),
     ...(previewImage ? { previewImage } : {}),
     ...(tags.length ? { tags } : {}),
+    ...(longDescription ? { longDescription } : {}),
+    ...(highlights.length ? { highlights } : {}),
+    ...(includedBoards.length ? { includedBoards } : {}),
+    ...(aiFeatures.length ? { aiFeatures } : {}),
     label,
     name,
     description,

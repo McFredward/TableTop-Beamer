@@ -853,12 +853,31 @@ export function defineAddon(spec) {
   const previewImage = (rawPreview && !rawPreview.includes("..") && (rawPreview.startsWith(`/extensions/${id}/`) || rawPreview.startsWith("/config/boards/assets/")))
     ? rawPreview
     : null;
+  const longDescription = typeof spec.longDescription === "string" ? spec.longDescription.trim().slice(0, 1600) : "";
+  const highlights = Array.isArray(spec.highlights)
+    ? [...new Set(spec.highlights.map(h => (typeof h === "string" ? h.trim().slice(0, 160) : "")).filter(Boolean))].slice(0, 12)
+    : [];
+  const aiFeatures = Array.isArray(spec.aiFeatures)
+    ? spec.aiFeatures
+      .filter(f => f && typeof f === "object" && typeof f.title === "string" && f.title.trim())
+      .map(f => ({
+        title: f.title.trim().slice(0, 80),
+        ...(typeof f.description === "string" && f.description.trim() ? { description: f.description.trim().slice(0, 260) } : {}),
+        scope: ["local-model", "local-gpu", "cloud"].includes(String(f.scope || "").toLowerCase()) ? String(f.scope).toLowerCase() : "cloud",
+        ...(typeof f.scopeLabel === "string" && f.scopeLabel.trim() ? { scopeLabel: f.scopeLabel.trim().slice(0, 40) } : {}),
+        ...(f.optional === true ? { optional: true } : {}),
+      }))
+      .slice(0, 8)
+    : [];
   return {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
     id,
     name: spec.name.trim().slice(0, 80),
     version: normalizeAddonVersion(spec.version),
     description: String(spec.description || "").slice(0, 280),
+    ...(longDescription ? { longDescription } : {}),
+    ...(highlights.length ? { highlights } : {}),
+    ...(aiFeatures.length ? { aiFeatures } : {}),
     category: String(spec.category || "game").slice(0, 32),
     ...(previewImage ? { previewImage } : {}),
     actions: Array.isArray(spec.actions) ? spec.actions : [],

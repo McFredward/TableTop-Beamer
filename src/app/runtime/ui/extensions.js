@@ -1031,6 +1031,19 @@ function initDashboardExtensionsHost() {
         category: entry.category || live?.category || (entry.kind === "board-package" ? "boardgame" : "other"),
         tags: Array.isArray(entry.tags) ? entry.tags : [],
         previewImage: entry.previewImage || live?.previewImage || live?.board?.imageSrc || liveBoards.find(b => b?.imageSrc)?.imageSrc || "",
+        longDescription: live?.longDescription || entry.longDescription || "",
+        highlights: (Array.isArray(live?.highlights) && live.highlights.length)
+          ? live.highlights
+          : (Array.isArray(entry.highlights) ? entry.highlights : []),
+        includedBoards: liveBoards.length
+          ? liveBoards.map(b => ({ id: b.id, name: b.name || b.id, ...(b.subtitle ? { subtitle: b.subtitle } : {}) }))
+          : (Array.isArray(entry.includedBoards) ? entry.includedBoards : []),
+        aiFeatures: (Array.isArray(live?.aiFeatures) && live.aiFeatures.length)
+          ? live.aiFeatures
+          : (Array.isArray(entry.aiFeatures) ? entry.aiFeatures : []),
+        hasLocalModel: Boolean(entry.hasLocalModel || (Array.isArray(entry.models) && entry.models.length > 0) || (Array.isArray(live?.cameraModels) && live.cameraModels.length > 0)),
+        hasLocalGpuAi: Boolean(entry.hasLocalGpuAi),
+        hasAiFeatures: Boolean(entry.hasAiFeatures || (Array.isArray(entry.aiFeatures) && entry.aiFeatures.length > 0) || (Array.isArray(live?.aiFeatures) && live.aiFeatures.length > 0) || live?.settings?.ai || (Array.isArray(live?.settings?.aiModules) && live.settings.aiModules.length > 0)),
         builtin: Boolean(entry.builtin),
         version: entry.version || live?.version || "",
         installedVersion: entry.installedVersion || (entry.installed || live ? (live?.version || entry.version || "") : ""),
@@ -1076,6 +1089,13 @@ function initDashboardExtensionsHost() {
         category: ext.category || "other",
         tags: [],
         previewImage: ext.previewImage || ext.board?.imageSrc || extBoards.find(b => b?.imageSrc)?.imageSrc || "",
+        longDescription: ext.longDescription || "",
+        highlights: Array.isArray(ext.highlights) ? ext.highlights : [],
+        includedBoards: extBoards.map(b => ({ id: b.id, name: b.name || b.id, ...(b.subtitle ? { subtitle: b.subtitle } : {}) })),
+        aiFeatures: Array.isArray(ext.aiFeatures) ? ext.aiFeatures : [],
+        hasLocalModel: Boolean((Array.isArray(ext.models) && ext.models.length > 0) || (Array.isArray(ext.cameraModels) && ext.cameraModels.length > 0) || (Array.isArray(ext.aiFeatures) && ext.aiFeatures.some(f => f.scope === "local-model"))),
+        hasLocalGpuAi: Boolean(Array.isArray(ext.aiFeatures) && ext.aiFeatures.some(f => f.scope === "local-gpu")),
+        hasAiFeatures: Boolean((Array.isArray(ext.aiFeatures) && ext.aiFeatures.length > 0) || ext.settings?.ai || (Array.isArray(ext.settings?.aiModules) && ext.settings.aiModules.length > 0)),
         version: ext.version || "",
         installedVersion: ext.version || "",
         name: ext.name || ext.id,
