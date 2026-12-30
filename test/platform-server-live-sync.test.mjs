@@ -606,13 +606,24 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const closedAfterClick = modal.hidden === true;
         const stayedOnDashboard = document.getElementById("open-dashboard-view")?.classList.contains("active") === true;
 
-        // Open Settings -> Add-ons, close the auto-opened modal, and verify "+ Add custom" opens Store modal on custom tab WITHOUT legacy #addon-custom-dialog
+        // Verify old sidebar Add-ons panel and legacy custom/local dialogs are completely removed
+        const legacySidebarRemoved = !document.getElementById("settings-addons-panel")
+          && !document.getElementById("addon-custom-dialog")
+          && !document.getElementById("addon-local-dialog");
+
+        // Verify "addons" cannot be restored as a default/persisted Settings subtab (like "animations")
+        window.sessionStorage.setItem("tt-beamer.settings-subtab.v1", "addons");
+        window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.restoreSettingsSubtabPreference?.();
         document.getElementById("open-settings-view")?.click();
+        const settingsDefaultAfterAddonsStored = document.body.dataset.settingsSection;
+
+        // Clicking Settings -> Add-ons opens Store popup directly without switching sidebar away from Board,
+        // and clicking it a second time after closing cleanly re-opens the popup
         document.getElementById("settings-subtab-addons")?.click();
+        const openedViaSettingsTab = modal.hidden === false && document.body.dataset.settingsSection === "board";
         document.getElementById("as-close-btn")?.click();
-        document.getElementById("addon-open-custom-btn")?.click();
-        const openedCustomViaBtn = modal.hidden === false && !modal.querySelector(".as-custom-pane")?.hidden;
-        const legacyCustomDialogOpen = Boolean(document.getElementById("addon-custom-dialog")?.open);
+        document.getElementById("settings-subtab-addons")?.click();
+        const reopenedViaSettingsTab = modal.hidden === false && document.body.dataset.settingsSection === "board";
 
         // Light mode check + Escape close
         document.body.classList.remove("dir-obsidian-dark");
@@ -653,8 +664,10 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           customPaneVisible,
           closedAfterClick,
           stayedOnDashboard,
-          openedCustomViaBtn,
-          legacyCustomDialogOpen,
+          legacySidebarRemoved,
+          settingsDefaultAfterAddonsStored,
+          openedViaSettingsTab,
+          reopenedViaSettingsTab,
         };
       });
       await page.keyboard.press("Escape");
@@ -697,8 +710,10 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(storeCheck.customPaneVisible, true);
       assert.equal(storeCheck.closedAfterClick, true, "Clicking close button must hide Store modal");
       assert.equal(storeCheck.stayedOnDashboard, true, "Opening & closing Store from Dashboard empty state must keep user on Dashboard");
-      assert.equal(storeCheck.openedCustomViaBtn, true, "Clicking + Add custom must open Store modal directly on Add Custom tab");
-      assert.equal(storeCheck.legacyCustomDialogOpen, false, "Legacy #addon-custom-dialog must NOT open alongside Store modal");
+      assert.equal(storeCheck.legacySidebarRemoved, true, "Legacy #settings-addons-panel and old custom/local dialogs must be removed from DOM");
+      assert.equal(storeCheck.settingsDefaultAfterAddonsStored, "board", "Add-ons must never be restored or selected as default Settings subtab");
+      assert.equal(storeCheck.openedViaSettingsTab, true, "Clicking Settings -> Add-ons must open Store modal while keeping Board tab active underneath");
+      assert.equal(storeCheck.reopenedViaSettingsTab, true, "Clicking Settings -> Add-ons a second time must re-open Store modal cleanly");
       assert.equal(closedAfterEscape, true, "Pressing Escape must close Store modal");
 
       // Core 3D occlusion geometry module runs cleanly inside real Chromium

@@ -202,7 +202,8 @@
     const state = ctx.state;
     const { tabs: disabledTabs, reason: disabledReason } = getModeDisabledSettingsTabs();
     let activeSubtab = normalizeSettingsSubtab(state.settingsSubtab);
-    if (disabledTabs.has(activeSubtab)) {
+    // Add-ons is a popup-only launcher (no sidebar panel) and can never stay selected as active tab.
+    if (activeSubtab === "addons" || disabledTabs.has(activeSubtab)) {
       activeSubtab = "board";
       state.settingsSubtab = "board";
     }
@@ -239,11 +240,17 @@
   function setSettingsSubtab(nextSubtab, { persist = true } = {}) {
     const state = ctx.state;
     const normalizedNext = normalizeSettingsSubtab(nextSubtab);
+    if (normalizedNext === "addons") {
+      // Add-ons is a standalone modal Store/Library — never switch the sidebar away
+      // from the active Settings tab or persist "addons" as a default landing tab.
+      window.TT_BEAMER_EXTENSIONS_UI?.openStore?.({ tab: "store" });
+      return;
+    }
     if (getModeDisabledSettingsTabs().tabs.has(normalizedNext)) {
       syncSettingsSubtabVisibility();
       return;
     }
-    const fullPageSubtabs = new Set(["animations", "ai"]);
+    const fullPageSubtabs = new Set(["animations", "ai", "addons"]);
     if (fullPageSubtabs.has(normalizedNext) && !fullPageSubtabs.has(state.settingsSubtab)) {
       state.settingsReturnSubtab = normalizeSettingsSubtab(state.settingsSubtab);
     }
@@ -287,9 +294,9 @@
     } catch {
       stored = "";
     }
-    // Full-page destinations ("animations", "ai") must never be restored as a landing screen on reload.
-    if (stored === "animations" || stored === "ai") stored = "";
-    const currentFallback = (state.settingsSubtab !== "animations" && state.settingsSubtab !== "ai")
+    // Full-page / modal destinations ("animations", "ai", "addons") must never be restored as a landing screen on reload.
+    if (stored === "animations" || stored === "ai" || stored === "addons") stored = "";
+    const currentFallback = (state.settingsSubtab !== "animations" && state.settingsSubtab !== "ai" && state.settingsSubtab !== "addons")
       ? state.settingsSubtab
       : "";
     setSettingsSubtab(stored || currentFallback || "board", { persist: false });

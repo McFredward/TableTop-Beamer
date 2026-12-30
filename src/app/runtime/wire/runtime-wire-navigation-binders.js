@@ -134,6 +134,10 @@
     for (const button of settingsSubtabButtons) {
       button.addEventListener("click", () => {
         const nextTab = normalizeSettingsSubtab(button.dataset.settingsSubtab);
+        if (nextTab === "addons") {
+          setSettingsSubtab("addons");
+          return;
+        }
         if (nextTab === normalizeSettingsSubtab(state.settingsSubtab)) {
           return;
         }
