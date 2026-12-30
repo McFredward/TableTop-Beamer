@@ -43,6 +43,11 @@ async function send(action, payload = {}) {
   }
 }
 
+// Selecting the selected character again deselects it, which hides its moves.
+function toggleSelection(id) {
+  send("select", { character: state.selected === id ? null : id });
+}
+
 function button(label, onClick, { pressed = null, color = null } = {}) {
   const el = document.createElement("button");
   el.type = "button";
@@ -147,7 +152,7 @@ function render() {
     heading,
     ...group("Personnage", CHARACTERS.map(({ id, name, color }) => button(
       `${name} · ${state.positions[id]}${state.innocents.includes(id) ? " ✓" : ""}`,
-      () => send("select", { character: state.selected === id ? null : id }),
+      () => toggleSelection(id),
       { pressed: state.selected === id, color },
     ))),
     statusEl,
@@ -202,7 +207,7 @@ function handleBoardTap(event) {
   event.stopPropagation();
   if (moved) return;
   if (gaslight) send("toggle-gaslight", { cell });
-  else if (occupant) send("select", { character: occupant });
+  else if (occupant) toggleSelection(occupant);
   else send("place", { character: state.selected, cell });
 }
 
