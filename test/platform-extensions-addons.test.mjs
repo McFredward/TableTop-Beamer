@@ -2874,9 +2874,6 @@ test("Core multi-board SDK & Board Package add-ons: standalone package codec/ass
         `  ],`,
         `  cameraModels: [{ id: "saga-vision", name: "Saga Vision", classes: ["token"], checkpoints: [] }],`,
         `  dashboardModule: "/extensions/multi-saga/dash.js",`,
-        `  init(hostApi) {`,
-        `    hostApi.registerSubExtension?.({ id: "saga-helper", name: "Saga Helper", version: "1.0.0", handleAction: async () => ({ ok: true }) });`,
-        `  },`,
         `  handleAction: async () => ({ ok: true }),`,
         `});`,
       ].join("\n"),
@@ -2894,12 +2891,9 @@ test("Core multi-board SDK & Board Package add-ons: standalone package codec/ass
     assert.deepEqual(host.getEditableExtensionBoards().map(b => b.boardId), ["saga-a", "saga-b"]);
     assert.equal(host.getExtensionBoard("saga-b")?.platform?.gameCategory, "wargame");
     assert.ok(host.getCameraModelPresets().some(m => m.id === "saga-vision"));
-    assert.equal(host.has("saga-helper"), true, "Sub-extension must register on init");
-    assert.equal(host.list().find(e => e.id === "saga-helper")?.parentExtensionId, "multi-saga", "Sub-extension must expose parentExtensionId so Store hides internal helper modules");
 
     assert.equal(await host.unregister("multi-saga"), true, "External add-on must unregister cleanly");
     assert.equal(host.has("multi-saga"), false);
-    assert.equal(host.has("saga-helper"), false, "Child sub-extensions must also be cleaned up on parent unregister");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

@@ -236,12 +236,6 @@ export function createPlatformExtensionHost({
           boardFieldNormalizers.set(fieldName.trim(), { extensionId, fn });
         }
       },
-      registerSubExtension: (subExt) => {
-        if (subExt && typeof subExt === "object" && !extensions.has(subExt.id)) {
-          const parentBuiltin = Boolean(extensions.get(extensionId)?.builtin);
-          register({ ...subExt, parentExtensionId: extensionId, builtin: parentBuiltin });
-        }
-      },
       getAiCapabilities: ai.getCapabilities,
       speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
       promptAi: ai.prompt,
@@ -410,7 +404,6 @@ export function createPlatformExtensionHost({
       openPath,
       outputScript: outputModule,
       builtin: extension.builtin === true,
-      parentExtensionId: typeof extension.parentExtensionId === "string" ? extension.parentExtensionId : null,
       initPromise: null,
     };
     extensions.set(extension.id, record);
@@ -468,11 +461,6 @@ export function createPlatformExtensionHost({
     }
     for (const [k, v] of boardFieldNormalizers.entries()) {
       if (v.extensionId === extensionId) boardFieldNormalizers.delete(k);
-    }
-    for (const [childId, childRec] of [...extensions.entries()]) {
-      if (childRec.parentExtensionId === extensionId) {
-        extensions.delete(childId);
-      }
     }
     if (Array.isArray(existing.cameraModels) && existing.cameraModels.length > 0) {
       unregisterCameraModelPresets(existing.cameraModels.map(m => m.id));

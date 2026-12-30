@@ -1054,7 +1054,7 @@ function initDashboardExtensionsHost() {
     }
 
     for (const ext of state.extensions) {
-      if (ext?.builtin || ext?.parentExtensionId || catalogIds.has(ext.id)) continue;
+      if (ext?.builtin || catalogIds.has(ext.id)) continue;
       const extBoards = Array.isArray(ext.boards) ? ext.boards : (ext.board ? [ext.board] : []);
       const extBoardIds = extBoards.map(b => b?.id).filter(Boolean);
       cards.push({
