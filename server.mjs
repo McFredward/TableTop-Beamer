@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { createCameraReceiver } from "./src/server/camera-receiver.mjs";
 import { createOutputCameraUpload, isLoopbackPeerAddress } from "./src/server/output-camera-upload.mjs";
-import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFrame } from "./src/server/camera-vision.mjs";
+import { cameraFrameId, createCameraVision, getCameraModelPresets, isLocalCameraRequest, sendCameraFrame } from "./src/server/camera-vision.mjs";
 import {
   buildClusterStaggerSchedule, createCameraAutomation, createCameraClusterAnimations,
   rememberCameraStops, removeCameraAnimations, resolveCameraSlotCluster,
@@ -32,8 +32,6 @@ import { normalizeXenoAiConfig } from "./src/app/lib/domain/xeno-ai.js";
 import { createXenoCredentialsStore } from "./src/server/xeno-ai-credentials.mjs";
 import { createXenoAiProviders, extractJsonFromText, resolveCliBinary } from "./src/server/xeno-ai-providers.mjs";
 import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
-import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
-import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
 import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/domain/platform-board.js";
 import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
@@ -46,7 +44,6 @@ import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-directo
 import { createBuiltinAddonsRegistry, readBuiltinBoardPackageSync } from "./src/server/builtin-addons.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
-import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
 import { isIPv4 } from "node:net";
 import { readFile, writeFile, stat, appendFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
 import { createReadStream, existsSync, readFileSync, readdirSync } from "node:fs";
@@ -228,50 +225,6 @@ const xenoAiVoice = createXenoVoiceService({
   credentialsStore: xenoAiCredentials,
   autoDownloadPiper: false,
 });
-const xenoAiEngine = createXenoAiEngine({
-  stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-xeno-ai.json"),
-  thoughtLogPath: process.env.TT_BEAMER_XENO_THOUGHT_LOG_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-thoughts.jsonl"),
-  lastScanImagePath: process.env.TT_BEAMER_XENO_LAST_SCAN_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-last-scan.jpg"),
-  referenceImagePath: path.join(ROOT_DIR, "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg"),
-  providers: xenoAiProviders,
-  voiceService: xenoAiVoice,
-  getSpeechLanguage: () => speechLanguage,
-  getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
-  getBoardConfig: (boardId) => readConfiguredBoard(boardId)?.xenoAi ?? null,
-  getLatestCameraJpeg: () => cameraInput()?.latestFrame?.() ?? null,
-  getLatestBoardObjects: () => cameraVision.objectsFor(undefined, "nemesis") ?? cameraVision.objectsFor(undefined),
-  isCameraConnected: () => {
-    const st = cameraInput()?.snapshot?.();
-    return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
-  },
-  getCameraStatus: () => cameraInput()?.snapshot?.() ?? null,
-  publishUpdate(xenoAi) {
-    for (const { role, socket } of liveClients.values()) {
-      if (role === "control" || role === "final-output") {
-        sendLiveSocketMessage(socket, { type: "xeno-ai", xenoAi });
-      }
-    }
-  },
-});
-const handleXenoAiRoute = createXenoAiRouteHandler({
-  engine: xenoAiEngine,
-  providers: xenoAiProviders,
-  credentialsStore: xenoAiCredentials,
-  voiceService: xenoAiVoice,
-  getSpeechLanguage: () => speechLanguage,
-  getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
-  getCalibrationSurface: (boardId) => projectionObjects.surfaceFor(boardId) ?? null,
-  isCameraConnected: () => {
-    const st = cameraInput()?.snapshot?.();
-    return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
-  },
-  getCameraStatus: () => cameraInput()?.snapshot?.() ?? null,
-  updateBoardXenoConfig: async (boardId, normalized) => {
-    await persistBoardProfileToBoardFile(boardId, { xenoAi: normalized });
-  },
-  parseJsonBody,
-  sendJson,
-});
 const genericAiTts = createGenericAiTtsService({
   providers: xenoAiProviders,
   voiceService: xenoAiVoice,
@@ -313,11 +266,37 @@ platformExtensionHost = createPlatformExtensionHost({
   platformService,
   aiTtsService: genericAiTts,
   getBoard: (boardId) => readConfiguredBoard(boardId),
+  persistBoardProfile: (boardId, patch) => persistBoardProfileToBoardFile(boardId, patch),
   getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
+  getVisionObjects: (modelId) => cameraVision.objectsFor(undefined, modelId),
+  broadcastLiveMessage(envelope) {
+    for (const { role, socket } of liveClients.values()) {
+      if (role === "control" || role === "final-output") {
+        sendLiveSocketMessage(socket, envelope);
+      }
+    }
+  },
   extensionsDir: path.join(ROOT_DIR, "extensions"),
   builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
   isExtensionDisabled: (extId) => readDisabledDeveloperAddonIds(path.join(ROOT_DIR, "config", "extensions.local.json")).includes(String(extId || "").toLowerCase()),
-  hostHelpers: { resolveCliBinary, extractJsonFromText },
+  hostHelpers: {
+    aiProviders: xenoAiProviders,
+    credentialsStore: xenoAiCredentials,
+    voiceService: xenoAiVoice,
+    rootDir: ROOT_DIR,
+    getSpeechLanguage: () => speechLanguage,
+    getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
+    getCalibrationSurface: (boardId) => projectionObjects.surfaceFor(boardId) ?? null,
+    isCameraConnected: () => {
+      const st = cameraInput()?.snapshot?.();
+      return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
+    },
+    getCameraStatus: () => cameraInput()?.snapshot?.() ?? null,
+    parseJsonBody,
+    sendJson,
+    resolveCliBinary,
+    extractJsonFromText,
+  },
 });
 const boardPackageAddonAdapter = createBoardPackageAddonAdapter({
   rootDir: ROOT_DIR,
@@ -331,7 +310,7 @@ const boardPackageAddonAdapter = createBoardPackageAddonAdapter({
   editProjectionProfiles: (fn) => editProjectionProfiles(fn),
   saveProjectionProfilesRaw: (all) => saveProjectionProfilesRaw(all),
   speechAssetForLanguage,
-  isBuiltinBoardId: (id) => BUILTIN_BOARD_IDS.has(id) || builtinAddons.hasBoard(id),
+  isBuiltinBoardId: (id) => isBuiltinBoardId(id),
   isSdkBoardId: (id) => Boolean(platformExtensionHost.getExtensionBoard?.(id)),
 });
 const extensionInstaller = createExtensionInstaller({
@@ -522,7 +501,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
     let safeId = sanitizeBoardFileName(board.boardId) || `board-${Date.now().toString(36)}`;
     let jsonPath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
     let suffix = 2;
-    while (BUILTIN_BOARD_IDS.has(safeId) || await pathExists(jsonPath)) {
+    while (isBuiltinBoardId(safeId) || await pathExists(jsonPath)) {
       safeId = `${sanitizeBoardFileName(board.boardId) || "board"}-${suffix++}`;
       jsonPath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
     }
@@ -647,7 +626,7 @@ function saveSpeechLanguage(language) {
     }
     speechLanguage = language;
     broadcastLiveSession("speech-language-update");
-    xenoAiEngine.onBoardChanged();
+    platformExtensionHost.notifyBoardChanged(liveSessionState.snapshot.selectedBoard);
   });
   speechLanguageWrite = save.catch(() => {});
   return save;
@@ -700,6 +679,9 @@ const BOARD_PACKAGE_IMAGE_FIELDS = {
 const WARGAME_MODE_BOARD_ID = "wargame";
 const BUILTIN_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
 const NON_EXPORTABLE_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
+function isBuiltinBoardId(boardId) {
+  return BUILTIN_BOARD_IDS.has(boardId) || builtinAddons.hasBoard(boardId) || Boolean(platformExtensionHost?.hasBuiltinBoard?.(boardId));
+}
 const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
   ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
   : path.join(ROOT_DIR, "config", "battlemaps");
@@ -1213,7 +1195,7 @@ function cameraAutomationPaused() {
     liveSessionState.snapshot.alignMode
     || liveSessionState.snapshot.runtime?.alignMode
     || calibration.isActive()
-    || xenoAiEngine.isBoardOverlayActive?.(liveSessionState.snapshot.selectedBoard),
+    || platformExtensionHost.isAnyBoardOverlayActive(liveSessionState.snapshot.selectedBoard),
   );
 }
 
@@ -3534,7 +3516,7 @@ function attachLiveWebSocket(server) {
       role,
       serverBootId: SERVER_BOOT_ID,
       projectionObjects: projectionObjects.frame(liveSessionState.snapshot.selectedBoard),
-      xenoAi: xenoAiEngine.getPublicSnapshot(liveSessionState.snapshot.selectedBoard),
+      ...platformExtensionHost.collectLiveSnapshotSlices(liveSessionState.snapshot.selectedBoard),
       platform: platformService.getSnapshot(getPlatformActiveBoardId()),
       ...(role === "final-output" && { outputRevision: OUTPUT_REVISION }),
       replay: {
@@ -4272,7 +4254,7 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   liveSessionState.snapshot.configRevision = liveConfigRevision;
   if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
     liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
-    xenoAiEngine.onBoardChanged();
+    platformExtensionHost.notifyBoardChanged(liveSessionState.snapshot.selectedBoard);
     const nextPlatform = platformService.getSnapshot(liveSessionState.snapshot.selectedBoard);
     if (nextPlatform) {
       for (const { role: cRole, socket: cSock } of liveClients.values()) {
@@ -4543,7 +4525,7 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
   // present on disk for every board created from an image, imported from a
   // package, or normalized on load, and therefore travels with export/import.
   if (profileExtras.videoCodec !== "h264" && profileExtras.videoCodec !== "vp9") {
-    profileExtras.videoCodec = defaultCodecForBoard(boardId, rawBoard);
+    profileExtras.videoCodec = defaultCodecForBoard(boardId, inputBoard);
   }
 
   return {
@@ -4663,7 +4645,7 @@ async function _resolveBoardImageDimensions(imageSrc) {
   const abs = path.join(ROOT_DIR, rel);
   const direct = await _probeImageDimensions(abs);
   if (direct) return direct;
-  const builtinAsset = builtinAddons.resolveAssetFile(raw);
+  const builtinAsset = builtinAddons.resolveAssetFile(raw) ?? platformExtensionHost?.resolveAddonAsset?.(raw);
   return builtinAsset ? _probeImageDimensions(builtinAsset.filePath) : null;
 }
 
@@ -4735,8 +4717,42 @@ async function pathExists(p) {
   }
 }
 
+function mergeAddonMetadataIntoStoredBoard(board) {
+  if (!board || typeof board !== "object" || !board.boardId) return board;
+  const extBoard = platformExtensionHost?.getExtensionBoard?.(board.boardId) ?? null;
+  const isBuiltinPkg = builtinAddons?.hasBoard?.(board.boardId) ?? false;
+  if (!extBoard && !isBuiltinPkg) return board;
+  const nextMeta = {
+    ...(board.metadata ?? {}),
+    ...(isBuiltinPkg || extBoard?.metadata?.builtin ? { builtin: true } : {}),
+    ...(extBoard?.metadata?.addonId ? { addonId: extBoard.metadata.addonId } : {}),
+    ...(extBoard?.metadata?.builtinAddonId ? { builtinAddonId: extBoard.metadata.builtinAddonId } : {}),
+    ...(extBoard?.metadata?.subtitle && !board.metadata?.subtitle ? { subtitle: extBoard.metadata.subtitle } : {}),
+    ...(extBoard?.metadata?.exportable === false ? { exportable: false } : {}),
+    ...(extBoard?.metadata?.deletable === false ? { deletable: false } : {}),
+    ...(Number.isFinite(Number(extBoard?.metadata?.imageWidth)) && !Number.isFinite(Number(board.metadata?.imageWidth))
+      ? { imageWidth: Number(extBoard.metadata.imageWidth) }
+      : {}),
+    ...(Number.isFinite(Number(extBoard?.metadata?.imageHeight)) && !Number.isFinite(Number(board.metadata?.imageHeight))
+      ? { imageHeight: Number(extBoard.metadata.imageHeight) }
+      : {}),
+  };
+  const nextPlatform = extBoard?.platform?.addon
+    ? {
+      ...(board.platform && typeof board.platform === "object" ? board.platform : (extBoard.platform && typeof extBoard.platform === "object" ? extBoard.platform : {})),
+      addon: extBoard.platform.addon,
+    }
+    : board.platform;
+  return {
+    ...board,
+    metadata: nextMeta,
+    ...(nextPlatform ? { platform: nextPlatform } : {}),
+  };
+}
+
 async function loadCanonicalBoardsFromStorage() {
   await builtinAddons.ensureDiscovered();
+  await platformExtensionHost.ensureDiscovered?.();
   await mkdir(BOARD_STORAGE_DIR, { recursive: true });
   const entries = await readdir(BOARD_STORAGE_DIR, { withFileTypes: true });
   const catalogBoards = [];
@@ -4757,13 +4773,7 @@ async function loadCanonicalBoardsFromStorage() {
       if (!normalized.ok) {
         continue;
       }
-      if (builtinAddons.hasBoard(normalized.board.boardId)) {
-        normalized.board.metadata = {
-          ...(normalized.board.metadata ?? {}),
-          builtin: true,
-        };
-      }
-      catalogBoards.push(normalized.board);
+      catalogBoards.push(mergeAddonMetadataIntoStoredBoard(normalized.board));
       seenIds.add(normalized.board.boardId);
     } catch {
       continue;
@@ -4783,6 +4793,17 @@ async function loadCanonicalBoardsFromStorage() {
       ...(builtinBoard.metadata?.builtinAddonId ? { builtinAddonId: builtinBoard.metadata.builtinAddonId } : {}),
     };
     catalogBoards.push(normalized.board);
+    seenIds.add(normalized.board.boardId);
+  }
+
+  for (const extBoard of platformExtensionHost.getEditableExtensionBoards?.() || []) {
+    if (!extBoard?.boardId || seenIds.has(extBoard.boardId)) continue;
+    const normalized = normalizeBoardDefinition(extBoard, {
+      source: extBoard.metadata?.builtin ? "builtin-addon" : "addon",
+      allowEmptyRoomCatalog: true,
+    });
+    if (!normalized.ok) continue;
+    catalogBoards.push(mergeAddonMetadataIntoStoredBoard(normalized.board));
     seenIds.add(normalized.board.boardId);
   }
 
@@ -4922,7 +4943,7 @@ async function loadBoardCatalog() {
     boards.map(async (board) => {
       const dims = await _resolveBoardImageDimensions(board.metadata.imageSrc);
       const rt = toRuntimeBoard(board, dims);
-      if (BUILTIN_BOARD_IDS.has(board.boardId)) rt.builtin = true;
+      if (isBuiltinBoardId(board.boardId)) rt.builtin = true;
       if (NON_EXPORTABLE_BOARD_IDS.has(board.boardId) || board.metadata?.exportable === false) rt.exportable = false;
       return rt;
     }),
@@ -4963,13 +4984,24 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
     outer = JSON.parse(raw);
   } catch {
     await builtinAddons.ensureDiscovered();
-    const builtinBoard = builtinAddons.getBoard(boardId);
-    if (!builtinBoard) return false;
+    await platformExtensionHost.ensureDiscovered?.();
+    let seedBoard = builtinAddons.getBoard(boardId);
+    if (!seedBoard) {
+      const extBoard = platformExtensionHost.getExtensionBoard?.(boardId);
+      if (extBoard?.platform?.addon?.board?.editable) {
+        seedBoard = structuredClone(extBoard);
+        if (seedBoard.platform?.addon) {
+          delete seedBoard.platform.addon;
+          if (Object.keys(seedBoard.platform).length === 0) delete seedBoard.platform;
+        }
+      }
+    }
+    if (!seedBoard) return false;
     await mkdir(BOARD_STORAGE_DIR, { recursive: true });
     outer = {
       schema: "tt-beamer.board-import.v1",
       importedAt: new Date().toISOString(),
-      board: builtinBoard,
+      board: seedBoard,
     };
   }
   const inner = outer && typeof outer === "object" ? (outer.board ?? outer) : null;
@@ -5048,9 +5080,11 @@ async function listResourceFilesRecursive(baseDir, relativeDir = "") {
 
 async function loadResourceAssetCatalog() {
   await builtinAddons.ensureDiscovered();
+  await platformExtensionHost.ensureDiscovered?.();
   const files = Array.from(new Set([
     ...(await listResourceFilesRecursive(RESOURCES_DIR)),
     ...builtinAddons.listResourcePaths(),
+    ...(platformExtensionHost.listAddonResourcePaths?.() || []),
   ]));
   files.sort((a, b) => a.localeCompare(b));
   // Phase 28 B5 — flat hashByPath map for client cache-busting.
@@ -5540,7 +5574,7 @@ async function handleImageBoardImport(req, res) {
   let safeBoardId = baseSafeBoardId;
   let boardJsonPath = path.join(BOARD_STORAGE_DIR, `${safeBoardId}.json`);
   if (requestedBoardId) {
-    if (BUILTIN_BOARD_IDS.has(safeBoardId)) {
+    if (isBuiltinBoardId(safeBoardId)) {
       sendJson(res, 409, {
         error: "boardId conflicts with a built-in board",
         code: "IMPORT_BOARD_ID_CONFLICT",
@@ -5561,7 +5595,7 @@ async function handleImageBoardImport(req, res) {
     }
   } else {
     let suffix = 2;
-    while (BUILTIN_BOARD_IDS.has(safeBoardId) || await pathExists(boardJsonPath)) {
+    while (isBuiltinBoardId(safeBoardId) || await pathExists(boardJsonPath)) {
       safeBoardId = `${baseSafeBoardId}-${suffix}`;
       boardJsonPath = path.join(BOARD_STORAGE_DIR, `${safeBoardId}.json`);
       suffix += 1;
@@ -5666,7 +5700,7 @@ async function handleBoardImport(req, res) {
   }
 
   const board = normalized.board;
-  if (BUILTIN_BOARD_IDS.has(board.boardId)) {
+  if (isBuiltinBoardId(board.boardId)) {
     sendJson(res, 409, {
       error: "boardId conflicts with a built-in board",
       code: "IMPORT_BOARD_ID_CONFLICT",
@@ -5743,7 +5777,7 @@ async function handleBoardDelete(req, res) {
     sendJson(res, 400, { error: "boardId required", code: "DELETE_BOARD_ID_REQUIRED" });
     return;
   }
-  if (BUILTIN_BOARD_IDS.has(boardId) || builtinAddons.hasBoard(boardId)) {
+  if (isBuiltinBoardId(boardId)) {
     sendJson(res, 409, { error: "cannot delete a built-in board", code: "DELETE_BUILTIN_FORBIDDEN", boardId });
     return;
   }
@@ -5975,7 +6009,8 @@ async function handleStaticFile(req, res, routePath) {
     let fileStat = await stat(resolvedEntry.filePath).catch(async (err) => {
       if (err?.code === "ENOENT") {
         await builtinAddons.ensureDiscovered();
-        const fallback = builtinAddons.resolveAssetFile(routePath);
+        await platformExtensionHost.ensureDiscovered?.();
+        const fallback = builtinAddons.resolveAssetFile(routePath) ?? platformExtensionHost.resolveAddonAsset?.(routePath);
         if (fallback) {
           resolvedEntry = fallback;
           return stat(resolvedEntry.filePath);
@@ -6646,9 +6681,7 @@ const server = createServer(async (req, res) => {
         for (const { role, socket } of liveClients.values()) {
           if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
         }
-        if (xenoAiEngine.isEnabledFor?.()) {
-          xenoAiEngine.onBoardChanged?.();
-        }
+        platformExtensionHost.notifyCameraStatusChanged();
         sendJson(res, 200, {
           mode,
           address: cameraPairing.getAddress(),
@@ -6680,9 +6713,7 @@ const server = createServer(async (req, res) => {
         for (const { role, socket } of liveClients.values()) {
           if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
         }
-        if (xenoAiEngine.isEnabledFor?.()) {
-          xenoAiEngine.onBoardChanged?.();
-        }
+        platformExtensionHost.notifyCameraStatusChanged();
         const listenPort = server.address().port;
         sendJson(res, 200, { address: "127.0.0.1", local: true, outputUrl: `http://localhost:${listenPort}/output/` });
       } else {
@@ -6810,7 +6841,8 @@ const server = createServer(async (req, res) => {
 
     if (routePath === "/api/camera/models" && req.method === "GET") {
       res.setHeader("Cache-Control", "no-store");
-      const models = new Map(cameraModelPresets.models.map(({ id, name, classes }) => [id, { id, name, classes }]));
+      await platformExtensionHost.ensureDiscovered?.();
+      const models = new Map(getCameraModelPresets().map(({ id, name, classes }) => [id, { id, name, classes }]));
       for (const model of cameraVision.models()) {
         models.set(model.id, model);
       }
@@ -6957,9 +6989,10 @@ const server = createServer(async (req, res) => {
       const boardId = liveSessionState.snapshot.selectedBoard;
       const ids = new Set([...cameraAutomation.modelIds(boardId), ...managedVision.modelIds,
         ...projectionObjects.bindings(boardId).flatMap(binding => binding.modelId || [])]);
+      const presetModels = getCameraModelPresets();
       const modelProgress = [...ids].map(id => {
         const report = cameraVision.modelStatus(id);
-        return { ...report, id, name: report.name ?? cameraModelPresets.models.find(model => model.id === id)?.name ?? id,
+        return { ...report, id, name: report.name ?? presetModels.find(model => model.id === id)?.name ?? id,
           managed: managedVision.manages(id) };
       });
       sendJson(res, 200, { ...state, modelProgress, cameraStatus: cameraInput()?.snapshot?.() ?? null });
@@ -6990,7 +7023,7 @@ const server = createServer(async (req, res) => {
       const roundReading = request.roundTrackReading;
       if (!paused && boardId && roundReading?.token === lease.token && Number.isInteger(roundReading.value) &&
           roundReading.value >= 0 && roundReading.value <= 15 && typeof roundReading.frameId === "string") {
-        void xenoAiEngine.syncTimeTrack({ boardId, value: roundReading.value }).catch(() => {});
+        platformExtensionHost.notifyTrackReading({ boardId, track: "round", value: roundReading.value });
       }
       const configured = liveSessionState.snapshot.shipAmbienceConfig?.alienSounds;
       const reading = request.alienReading;
@@ -7035,7 +7068,7 @@ const server = createServer(async (req, res) => {
           }
         } catch {}
       }
-      const xenoOverlayActive = Boolean(xenoAiEngine.isBoardOverlayActive?.(boardId));
+      const xenoOverlayActive = Boolean(platformExtensionHost.isAnyBoardOverlayActive(boardId));
       const presentationActive = Boolean(
         activeSuppressingPresentation(liveSessionState.snapshot.runtime?.runningAnimations, boardId, Date.now())
         || xenoOverlayActive,
@@ -7121,7 +7154,7 @@ const server = createServer(async (req, res) => {
         const trackEvent = isTrackEvent(binding?.rule.mode);
         const modelHold = binding?.rule.mode === "hold" || binding?.rule.mode === "entry";
         if (boardId !== liveSessionState.snapshot.selectedBoard || !binding ||
-            (action === "start" && xenoAiEngine.isBoardOverlayActive?.(boardId)) ||
+            (action === "start" && platformExtensionHost.isAnyBoardOverlayActive(boardId)) ||
             (binding.rule.mode === "while" ? !validRoom(roomId) ||
               (action === "start" && binding.rule.roomIds.length && !binding.rule.roomIds.includes(roomId)) :
               roomId !== null || !binding.rule.roomIds.every(validRoom) ||
@@ -7146,14 +7179,14 @@ const server = createServer(async (req, res) => {
           binding.roomId === roomId && binding.definition.id === animationId)?.definition
         : board?.[scope + "Fx"]?.animations?.find(candidate => candidate.id === animationId && candidate.cameraTrigger?.modelId === modelId);
       if (boardId !== liveSessionState.snapshot.selectedBoard || !definition ||
-          (native && action !== "stop" && xenoAiEngine.isBoardOverlayActive?.(boardId)) ||
+          (native && action !== "stop" && platformExtensionHost.isAnyBoardOverlayActive(boardId)) ||
           (scope === "room" && (native || action !== "announce") && !board?.roomCatalog.some(room => room.id === roomId))) {
         res.writeHead(409).end();
         return;
       }
       const slotCluster = scope === "room" ? resolveCameraSlotCluster(board, definition, roomId) : null;
       if (native && track === "round" && Number.isInteger(value)) {
-        void xenoAiEngine.syncTimeTrack({ boardId, value }).catch(() => {});
+        platformExtensionHost.notifyTrackReading({ boardId, track, value });
       }
       const payload = { boardId, slotCluster, modelId, frameId, scope, roomId, action, definition, token, track, value };
       cameraAnimationCommands.add(payload);
@@ -7427,14 +7460,14 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    if (routePath.startsWith("/api/xeno-ai")) {
-      const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
-      if (await handleXenoAiRoute(req, res, routePath, searchParams)) return;
-    }
-
     if (routePath.startsWith("/api/platform")) {
       const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
       if (await handlePlatformRoute(req, res, routePath, searchParams)) return;
+    }
+
+    if (routePath.startsWith("/api/")) {
+      const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
+      if (await platformExtensionHost.handleApiRoute(req, res, routePath, searchParams)) return;
     }
 
     if (routePath === "/api/speech-language") {
@@ -7574,11 +7607,14 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: "invalid boardId" });
         return;
       }
-      if (NON_EXPORTABLE_BOARD_IDS.has(safeFileName)) {
-        sendJson(res, 403, { ok: false, error: "The built-in Wargame / RPG mode cannot be exported." });
+      await builtinAddons.ensureDiscovered();
+      await platformExtensionHost.ensureDiscovered?.();
+      const extExportBoard = platformExtensionHost.getExtensionBoard?.(safeFileName) ?? null;
+      if (NON_EXPORTABLE_BOARD_IDS.has(safeFileName) || extExportBoard?.metadata?.exportable === false) {
+        sendJson(res, 403, { ok: false, error: "This built-in mode cannot be exported as a board package." });
         return;
       }
-      if (platformExtensionHost.getExtensionBoard?.(safeFileName)) {
+      if (extExportBoard && !extExportBoard.platform?.addon?.board?.editable) {
         sendJson(res, 403, { ok: false, error: "Add-on boards cannot be exported as board packages." });
         return;
       }
@@ -7592,8 +7628,16 @@ const server = createServer(async (req, res) => {
         const parsed = JSON.parse(boardRaw);
         board = parsed?.board ?? parsed;
       } catch {
-        sendJson(res, 404, { ok: false, error: "board not found" });
-        return;
+        const builtinSrc = builtinAddons.getBoard(safeFileName) ?? (extExportBoard?.platform?.addon?.board?.editable ? extExportBoard : null);
+        if (!builtinSrc) {
+          sendJson(res, 404, { ok: false, error: "board not found" });
+          return;
+        }
+        board = structuredClone(builtinSrc);
+        if (board.platform?.addon) {
+          delete board.platform.addon;
+          if (Object.keys(board.platform).length === 0) delete board.platform;
+        }
       }
       const allProjection = await loadProjectionProfilesRaw();
       const projectionProfiles = allProjection[boardId] ?? {};
@@ -7613,7 +7657,12 @@ const server = createServer(async (req, res) => {
           const inBoardAssets = resolvedPath.startsWith(boardAssetsRoot + path.sep);
           const inResources = resolvedPath.startsWith(resourcesRoot + path.sep);
           if (!inBoardAssets && !inResources) continue;
-          const data = await readFile(resolvedPath);
+          let data = await readFile(resolvedPath).catch(() => null);
+          if (!data) {
+            const fallback = builtinAddons.resolveAssetFile(`/${relPath}`) ?? platformExtensionHost.resolveAddonAsset?.(`/${relPath}`);
+            if (fallback) data = await readFile(fallback.filePath).catch(() => null);
+          }
+          if (!data) continue;
           imageEntries.set(relPath, { path: relPath, data });
           imagePaths[packageField] = relPath;
         } catch { /* the image may come from an external URL */ }
@@ -7647,8 +7696,12 @@ const server = createServer(async (req, res) => {
         try {
           const resolved = path.resolve(ROOT_DIR, relPath);
           if (!resolved.startsWith(resourcesRoot + path.sep)) continue;
-          const buf = await readFile(resolved);
-          resourceEntries.push({ path: relPath, data: buf });
+          let buf = await readFile(resolved).catch(() => null);
+          if (!buf) {
+            const fallback = builtinAddons.resolveAssetFile(`/${relPath}`) ?? platformExtensionHost.resolveAddonAsset?.(`/${relPath}`);
+            if (fallback) buf = await readFile(fallback.filePath).catch(() => null);
+          }
+          if (buf) resourceEntries.push({ path: relPath, data: buf });
         } catch { /* missing — skip silently */ }
       }
 
@@ -7754,7 +7807,7 @@ const server = createServer(async (req, res) => {
           let candidate = renamedBaseBoardId;
           let candidatePath = path.join(BOARD_STORAGE_DIR, `${candidate}.json`);
           let suffix = 2;
-          while (BUILTIN_BOARD_IDS.has(candidate) || await pathExists(candidatePath)) {
+          while (isBuiltinBoardId(candidate) || await pathExists(candidatePath)) {
             candidate = `${renamedBaseBoardId}-${suffix}`;
             candidatePath = path.join(BOARD_STORAGE_DIR, `${candidate}.json`);
             suffix += 1;
@@ -8493,7 +8546,7 @@ function readConfiguredBoard(boardId) {
     const safeFileName = sanitizeBoardFileName(boardId);
     if (!safeFileName) return null;
     const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
-    return outer?.board ?? outer;
+    return mergeAddonMetadataIntoStoredBoard(outer?.board ?? outer);
   } catch {
     const builtinBoard = builtinAddons?.getBoard?.(boardId) ?? readBuiltinBoardPackageSync(ROOT_DIR, boardId);
     if (builtinBoard) return builtinBoard;
@@ -8560,6 +8613,9 @@ function buildDefaultAnimationsForBoard(targetBoardId) {
   }
 }
 
+await builtinAddons.ensureDiscovered();
+await platformExtensionHost.ensureDiscovered();
+
 // Auto-start default animations on server startup — only for the
 // ACTIVE board (taken from runtime-active-animations.json#boardId),
 // not every board on disk. Pre-loading defaults for boards that
@@ -8587,7 +8643,15 @@ try {
         activeBoardId = entry.name.replace(/\.json$/, "");
         break;
       }
-    } catch { /* dir missing — pre-load skipped */ }
+    } catch { /* dir missing — fall back to built-in add-ons */ }
+  }
+
+  if (!activeBoardId) {
+    const fallbackBuiltins = [
+      ...builtinAddons.getBoards(),
+      ...(platformExtensionHost.getEditableExtensionBoards?.() || []),
+    ].sort((a, b) => a.boardId.localeCompare(b.boardId));
+    activeBoardId = fallbackBuiltins[0]?.boardId ?? null;
   }
 
   if (activeBoardId) {
@@ -8651,9 +8715,7 @@ const midGameCameraWatchdogTimer = setInterval(() => {
   const healthKey = `${snap.status}|${snap.healing ? 1 : 0}|${snap.frozen ? 1 : 0}`;
   if (healthKey !== lastObservedCameraHealth) {
     lastObservedCameraHealth = healthKey;
-    if (xenoAiEngine.isEnabledFor?.()) {
-      xenoAiEngine.onBoardChanged?.();
-    }
+    platformExtensionHost.notifyCameraStatusChanged();
   }
   if (!outputCamera.enabled) return;
   const piAddr = fixedCameraAddress ?? readPairedCameraAddress(PAIRED_CAMERA_PATH);
@@ -8671,7 +8733,7 @@ const midGameCameraWatchdogTimer = setInterval(() => {
     isStreaming: () => Boolean(outputCamera.latestFrame()),
     onStateChange: (st) => {
       outputCamera.setHealingState(st);
-      if (xenoAiEngine.isEnabledFor?.()) xenoAiEngine.onBoardChanged?.();
+      platformExtensionHost.notifyCameraStatusChanged();
     },
   });
   if (recovery) {

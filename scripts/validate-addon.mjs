@@ -141,6 +141,7 @@ export async function validateAddonDirectory(targetDir) {
     const clientModuleRoutes = [
       manifest.dashboardModule,
       manifest.outputModule,
+      manifest.outputAudioModule,
       manifest.settings?.ai?.module,
       manifest.settings?.board,
       manifest.settings?.system,

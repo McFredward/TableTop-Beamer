@@ -2253,7 +2253,7 @@ test("local Git folder add-ons require a Git repo, support branch selection, tra
 });
 
 test("SDK v1.1.0 printed-board descriptor: rooms, clusters, dynamic imageSrc, hideRoomLabels, showPlatformFeatures, and validation", () => {
-  assert.equal(ADDON_SDK_VERSION, "1.2.0");
+  assert.equal(ADDON_SDK_VERSION, "1.3.0");
 
   const hexPoly = [
     [0.10, 0.20], [0.14, 0.18], [0.18, 0.20],
@@ -2797,6 +2797,62 @@ test("Phase 1 builtin-addons & multi-board SDK: Frostpunk validates as standalon
     assert.deepEqual(host.getExtensionBoards().map(b => b.boardId), ["saga-a", "saga-b"]);
     assert.equal(host.getExtensionBoard("saga-b")?.metadata?.name, "Saga B");
     assert.equal(await host.unregister("multi-saga"), false, "Built-in add-ons cannot be unregistered");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Phase 2 builtin-addons/nemesis: validates as standalone multi-board SDK add-on, registers 4 editable boards, cameraModels, assets, and generic API/lifecycle hooks", async () => {
+  const nemesisDir = path.join(process.cwd(), "builtin-addons", "nemesis");
+  const validation = await validateAddonDirectory(nemesisDir);
+  assert.equal(validation.ok, true, `builtin-addons/nemesis validation failed: ${validation.errors.join("; ")}`);
+  assert.equal(validation.kind, "sdk");
+  assert.equal(validation.id, "nemesis");
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-builtin-phase2-"));
+  try {
+    const host = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => null },
+      extensionsDir: path.join(tmp, "extensions"),
+      builtinAddonsDir: path.join(process.cwd(), "builtin-addons"),
+    });
+    const loaded = await host.discoverDirectory();
+    assert.ok(loaded.includes("nemesis"), "builtin-addons/nemesis must be auto-discovered");
+    await host.ensureDiscovered();
+
+    const editableIds = host.getEditableExtensionBoards().map(b => b.boardId).sort();
+    for (const expectedId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
+      assert.ok(editableIds.includes(expectedId), `Missing editable Nemesis board: ${expectedId}`);
+      assert.equal(host.hasBuiltinBoard(expectedId), true);
+      const b = host.getExtensionBoard(expectedId);
+      assert.ok(b.roomCatalog.length >= 60, `${expectedId} should retain full roomCatalog`);
+      assert.equal(b.platform?.addon?.board?.hideClassicBoardPanels, false);
+      assert.equal(b.platform?.addon?.board?.hideXenoAiPanel, false);
+      assert.equal(b.platform?.addon?.board?.hideCameraEffectsSwitch, false);
+      assert.equal(b.platform?.addon?.board?.disableBuiltinRoomClick, false);
+      assert.deepEqual(b.platform?.addon?.board?.disabledSettingsTabs, []);
+    }
+
+    // Camera models catalog comes from builtin-addons/nemesis/camera-models.json
+    const models = host.getCameraModelPresets();
+    const nemesisModel = models.find(m => m.id === "nemesis");
+    assert.ok(nemesisModel, "Nemesis camera model must be declared by builtin-addons/nemesis");
+    assert.ok(Array.isArray(nemesisModel.checkpoints) && nemesisModel.checkpoints.length >= 5);
+    assert.deepEqual(nemesisModel.effectAliases, { alien: ["larva"] });
+
+    // Board images resolve through add-on asset map
+    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-board-b-mosj50c8.jpg"));
+    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-lockdown-a-hd.png"));
+    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-lockdown-a-print.jpg"));
+    assert.ok(host.resolveAddonAsset("/config/boards/assets/nemesis-lockdown-b-hd.png"));
+
+    // Static client modules serve cleanly under /extensions/nemesis/
+    for (const url of ["/extensions/nemesis/addon-client.js", "/extensions/nemesis/output.js", "/extensions/nemesis/output-audio.js"]) {
+      const res = createFakeRes();
+      await host.handleRequest(createFakeReq({ url }), res);
+      assert.equal(res.statusCode, 200, `${url} should return 200`);
+    }
+    assert.equal(await host.unregister("nemesis"), false, "Built-in Nemesis add-on cannot be unregistered");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

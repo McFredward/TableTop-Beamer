@@ -160,7 +160,7 @@ function makeLiveSyncCtx() {
 
 test("observeModel with suppressingPresentationOnly pauses non-finale events while still stopping self-destruct on undo", () => {
   const board = JSON.parse(
-    readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
   ).board;
   const zones = [{
     id: "room-01",
@@ -309,7 +309,7 @@ test("warmShipBreakup caches room Path2Ds and drawEmberSpray allocates zero Path
   const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
   const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
   const board = JSON.parse(
-    readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
   ).board;
 
   let path2DConstructs = 0;
@@ -535,7 +535,7 @@ test("ensureOutsideMp4Playback does not rewind looping outside MP4 when instance
 
 test("runtime-board-switch avoids redundant clearRect/src reload on same-board refresh and Win32 SSR forces 1x DPR", () => {
   const switchSrc = readFileSync(new URL("../src/app/runtime/core/runtime-board-switch.js", import.meta.url), "utf8");
-  assert.match(switchSrc, /if \(isActualSwitch \|\| ctx\.boardImage\.getAttribute\("src"\) !== board\.src\)/);
+  assert.match(switchSrc, /if \(isActualSwitch \|\| stripReloadQuery\(ctx\.boardImage\.getAttribute\("src"\)\) !== stripReloadQuery\(board\.src\)\)/);
   assert.match(switchSrc, /if \(isActualSwitch\) \{\s*ctx\.canvasCtx\.clearRect\(0, 0, ctx\.canvas\.width, ctx\.canvas\.height\);/);
 
   const hostSrc = readFileSync(new URL("../src/server/ssr-render-host.mjs", import.meta.url), "utf8");
@@ -730,7 +730,7 @@ test("drawShipFire plays multi-room breakup fire GIFs at smooth native frame rat
   const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
   const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
   const board = JSON.parse(
-    readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
   ).board;
 
   class StubPath2D { moveTo() {} lineTo() {} closePath() {} quadraticCurveTo() {} arc() {} }

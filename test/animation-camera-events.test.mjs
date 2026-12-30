@@ -109,7 +109,7 @@ test("decompression follows the detected room and keeps its visual until a confi
 
 test("either Nemesis marker starts one silent siren per room until both are gone", () => {
   for (const side of ["a", "b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url)));
     const { definition: siren, rule } = cameraAnimationEvents(board).find(item => item.definition.id === "decompression-siren");
     assert.equal(siren.assetRef, "rotating-siren");
     assert.equal(siren.soundAssetRef, "none");
@@ -132,7 +132,7 @@ test("either Nemesis marker starts one silent siren per room until both are gone
 
 test("both Nemesis sides export the finale events and per-track routing", () => {
   for (const side of ["a", "b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url)));
     const rules = cameraAnimationEvents(board);
     const events = createCameraEventBindings(board, zones);
     assert.deepEqual(events.observeTracks([
@@ -155,7 +155,7 @@ test("both Nemesis sides export the finale events and per-track routing", () => 
 
 test("Nemesis switches occupied escape pods from locked to unlocked after the manual protocol", () => {
   for (const side of ["a", "b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url)));
     const rules = cameraAnimationEvents(board);
     const { definition: locked, rule } = rules.find(item => item.definition.id === "pod-standby");
     const { definition: unlocked, rule: unlockedRule } = rules.find(item => item.definition.id === "pod-emergency");
@@ -205,7 +205,7 @@ test("Nemesis switches occupied escape pods from locked to unlocked after the ma
 });
 
 test("track effects repeat after a confirmed move away, including after the observer reconnects", () => {
-  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  const { board } = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-a.json", import.meta.url)));
   const round = (value, status = "confirmed") => ({ kind: "round", status, value });
   const destruct = (value, status = "confirmed") => ({ kind: "self-destruct", status, value });
   const off = destruct(null, "inactive");
@@ -237,7 +237,7 @@ test("track effects repeat after a confirmed move away, including after the obse
 
 test("the first confirmed zero starts self-destruct and an outdated target does not block a retry", () => {
   for (const side of ["a", "b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url)));
     const target = { scope: "inside", animationId: "self-destruct-explosion", roomId: null };
     const start = { ...target, action: "start", event: true };
     const events = createCameraEventBindings(board, zones);
@@ -259,7 +259,7 @@ test("the first confirmed zero starts self-destruct and an outdated target does 
 
 test("the skull and round zero select the failed-jump variant on both board sides", () => {
   for (const side of ["a", "b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url)));
     const events = createCameraEventBindings(board, zones);
     const skull = { kind: "self-destruct", status: "confirmed", value: 0 };
     const round = { kind: "round", status: "confirmed", value: 0 };
@@ -496,7 +496,7 @@ test("spark bursts alternate locations and sharp accents follow existing detonat
 
 test("the five-count jump and extended failure speech keep their configured timing on both boards", () => {
   for (const side of ["a", "b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url)));
     const wrap = (id, asset) => {
       const def = board.insideFx.animations.find(item => item.id === id);
       return { id, startedAtEpochMs: 20000, soundAssetRef: def.soundAssetRef,
@@ -529,7 +529,7 @@ test("the five-count jump and extended failure speech keep their configured timi
 });
 
 test("the warp shutdown inherits the running scene and keeps drifting through most of the breakup", () => {
-  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  const { board } = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-a.json", import.meta.url)));
   const definitions = board.insideFx.animations;
   const warpDef = definitions.find(item => item.id === "hyperspace-jump");
   const warp = makeEffectSequence(warpDef.sequence, "hyperspace-jump");
@@ -599,7 +599,7 @@ test("the breakup hands off from the actual jump age, including while it is queu
 
 test("Nemesis uses one dedicated jump abort announcement and preserves standalone breakup speech", () => {
   for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url)));
     const definition = board.insideFx.animations.find(item => item.id === "self-destruct-explosion");
     const breakup = makeEffectSequence(definition.sequence, "ship-breakup");
     const now = 15000;
@@ -643,13 +643,13 @@ test("manual play-once coded cues use their configured event durations", () => {
   const window = {};
   const source = readFileSync(new URL("../src/app/runtime/animation/runtime-runtime-controls.js", import.meta.url), "utf8");
   runInNewContext(source, { window });
-  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  const { board } = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-a.json", import.meta.url)));
   for (const [id, durationMs] of [["self-destruct-explosion", 9000], ["hyperspace-jump", 5800]]) {
     const cue = board.insideFx.animations.find(item => item.id === id);
     cue.playbackMode = "play-once-disappear";
     cue.cameraEvent.durationMs = durationMs;
   }
-  const { board: lockdown } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url)));
+  const { board: lockdown } = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-a.json", import.meta.url)));
   const manualCue = { ...lockdown.insideFx.animations.find(item => item.id === "alert-procedure") };
   assert.equal(manualCue.manualDurationMs, 9000);
   delete manualCue.cameraEvent;
@@ -680,7 +680,7 @@ test("manual play-once coded cues use their configured event durations", () => {
 });
 
 test("Lockdown uses the respective OG alarm for each event and separates self-destruct flashes by area", () => {
-  const load = boardId => JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  const load = boardId => JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
   const original = load("nemesis-board-a").insideFx.animations;
   const originalJump = original.find(item => item.id === "hyperspace-jump");
   const originalDestruct = original.find(item => item.id === "self-destruct-explosion");
@@ -841,7 +841,7 @@ test("one-shot pitch variation stays within its configured range", () => {
 
 test("afterburn sparks keep appearing at irregular times on OG and Lockdown", () => {
   for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url)));
     for (const destruction of board.insideFx.animations.filter(effect => effect.assetRef === "ship-breakup")) {
       const sequence = makeEffectSequence(destruction.sequence, destruction.assetRef, () => .48);
       const start = sequence.durationMs / 1000;
@@ -864,7 +864,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
     ["nemesis-lockdown-a", ["room-65", "room-66", "room-67"], "lichtflackern", "feuer"],
     ["nemesis-lockdown-b", ["room-61", "room-62", "room-63"], "flicker", "fire"],
   ]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url)));
     const byId = list => new Map(list.map(entry => [entry.id, entry]));
     const rooms = byId(board.roomFx.animations);
     const inside = byId(board.insideFx.animations);
@@ -1044,7 +1044,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
 });
 
 test("Lockdown track-meet triggers on same-slot underneath/overlapping/covered tokens without adjacent false triggers", () => {
-  const load = boardId => JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  const load = boardId => JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
   const identityBoardAt = ([x, y]) => ({ x, y });
   const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
   const mkObj = (kind, u, v) => ({ kind, confidence: 0.88, box: [u - 0.012, v - 0.018, 0.024, 0.036], anchor: [u, v] });
@@ -1106,7 +1106,7 @@ test("Lockdown track-meet triggers on same-slot underneath/overlapping/covered t
 });
 
 test("Lockdown track-meet stops facility-self-destruct when autodestruction token is removed while track-marker remains on slot", () => {
-  const boardB = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url))).board;
+  const boardB = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url))).board;
   const identityBoardAt = ([x, y]) => ({ x, y });
   const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
   const mkObj = (kind, u, v, confidence = 0.88) => ({
@@ -1185,7 +1185,7 @@ test("Lockdown track-meet stops facility-self-destruct when autodestruction toke
 });
 
 test("damage-cube suppresses overlapping false fire readings and triggers no room effect on its own", () => {
-  const boardB = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url))).board;
+  const boardB = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url))).board;
   const room024 = boardB.roomCatalog.find(r => r.name === "024");
   assert.ok(room024, "Expected Room 024 in Lockdown B");
   const cx = room024.polygon.reduce((sum, [x]) => sum + x, 0) / room024.polygon.length;
@@ -1221,7 +1221,7 @@ test("damage-cube suppresses overlapping false fire readings and triggers no roo
 });
 
 test("configurable count detection regions: board track strip, selected custom zones, and anywhere-on-board", () => {
-  const load = name => JSON.parse(readFileSync(new URL(`../config/boards/${name}.json`, import.meta.url))).board;
+  const load = name => JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${name}.json`, import.meta.url))).board;
   const identityBoardAt = ([x, y]) => ({ x, y });
   const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
   const mkObj = (kind, u, v, confidence = 0.9) => ({

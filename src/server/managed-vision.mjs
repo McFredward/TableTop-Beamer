@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createReadStream, createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import cameraModels from "../../config/camera-models.json" with { type: "json" };
+import { getCameraModelPresets, registerCameraModelPresets } from "./camera-vision.mjs";
 
 const RELEASE_BASE_URL = "https://github.com/McFredward/TableTop-Beamer/releases/download";
 const VALID_VISION_DEVICES = new Set(["auto", "cpu", "cuda", "migraphx", "directml", "coreml"]);
@@ -13,12 +14,30 @@ const EDGECRAFTER_LEGAL_FILES = Object.freeze([
   ["EdgeCrafter-NOTICE.md", "8ca0bdf4c7f6c17d1b201c4b7936071ac884c7220e9f3cc85d8c992ed6f3d69d"],
 ]);
 
-const nemesisModel = cameraModels.models.find(model => model.id === "nemesis");
-const nemesisCheckpoints = nemesisModel?.checkpoints ?? [];
-const nemesisOnnxCheckpoints = nemesisCheckpoints
-  .filter(checkpoint => checkpoint.backend === "onnx" && checkpoint.fileName)
-  .map(checkpoint => `.vision/${checkpoint.fileName}`);
-const latestReleaseCheckpoint = nemesisCheckpoints.find(checkpoint => checkpoint.backend === "onnx" && checkpoint.releaseTag && checkpoint.fileName) ?? null;
+function getModelCheckpoints(modelId = "nemesis", root = process.cwd()) {
+  let models = getCameraModelPresets();
+  let model = models.find(m => m.id === modelId) || models[0] || null;
+  if (!model && root) {
+    // Fallback for standalone unit tests importing managed-vision.mjs before add-on discovery runs.
+    const builtinPath = resolve(root, "builtin-addons", modelId, "camera-models.json");
+    if (existsSync(builtinPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(builtinPath, "utf8"));
+        if (Array.isArray(parsed?.models)) {
+          registerCameraModelPresets(parsed.models);
+          models = getCameraModelPresets();
+          model = models.find(m => m.id === modelId) || models[0] || null;
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  const checkpoints = Array.isArray(model?.checkpoints) ? model.checkpoints : [];
+  const onnxCheckpoints = checkpoints
+    .filter(checkpoint => checkpoint.backend === "onnx" && checkpoint.fileName)
+    .map(checkpoint => `.vision/${checkpoint.fileName}`);
+  const latestRelease = checkpoints.find(checkpoint => checkpoint.backend === "onnx" && checkpoint.releaseTag && checkpoint.fileName) ?? null;
+  return { model, checkpoints, onnxCheckpoints, latestRelease };
+}
 
 function fileInfo(path) {
   try {
@@ -106,20 +125,21 @@ export function inspectVisionSettings({ root, env = process.env, platform = proc
     : configuredCheckpointRaw;
   const selectedMode = effectiveConfiguredCheckpoint ? "manual" : "auto";
   const resolvedCheckpoint = normalizeVisionRelPath(options.checkpoint);
-  const autoInstalledPreset = nemesisOnnxCheckpoints.find(file => isFile(resolve(root, file)))
+  const { checkpoints: presetList, onnxCheckpoints, latestRelease } = getModelCheckpoints(options.modelId || "nemesis", root);
+  const autoInstalledPreset = onnxCheckpoints.find(file => isFile(resolve(root, file)))
     || (isFile(resolve(root, ".vision/nemesis.pth")) ? ".vision/nemesis.pth" : null);
   const autoCheckpoint = autoInstalledPreset
-    || (latestReleaseCheckpoint ? presetCheckpointId(latestReleaseCheckpoint) : ".vision/nemesis.pth");
+    || (latestRelease ? presetCheckpointId(latestRelease) : ".vision/nemesis.pth");
 
   const knownIds = new Set();
-  const checkpoints = nemesisCheckpoints.map((item) => {
+  const checkpoints = presetList.map((item) => {
     const id = presetCheckpointId(item);
     knownIds.add(id);
     const fullPath = resolve(root, id);
     const st = fileInfo(fullPath);
     const fileName = item.fileName || "nemesis.pth";
     const downloadable = Boolean(item.releaseTag && item.fileName && item.checkpointSha256);
-    const isLatestRelease = Boolean(latestReleaseCheckpoint && item === latestReleaseCheckpoint);
+    const isLatestRelease = Boolean(latestRelease && item === latestRelease);
     return {
       id,
       fileName,
@@ -196,7 +216,8 @@ export function saveVisionSettings({ root, checkpoint, device, env = process.env
       delete next.checkpoint;
     } else {
       const normalized = normalizeVisionRelPath(checkpoint);
-      const presetIds = new Set(nemesisCheckpoints.map(presetCheckpointId));
+      const { checkpoints: presetList } = getModelCheckpoints(settings.modelId || "nemesis", root);
+      const presetIds = new Set(presetList.map(presetCheckpointId));
       const isPreset = presetIds.has(normalized);
       const customMatch = /^\.vision\/([^/\\]+\.(?:onnx|pth))$/i.exec(normalized);
       const isSafeCustomFile = Boolean(
@@ -280,7 +301,8 @@ async function downloadVerifiedFile(url, targetPath, expectedSha256, { onProgres
 
 export async function downloadVisionCheckpoint({ root, checkpoint, onProgress, fetchImpl = fetch }) {
   const normalized = normalizeVisionRelPath(checkpoint);
-  const preset = nemesisCheckpoints.find(item => presetCheckpointId(item) === normalized);
+  const { checkpoints: presetList } = getModelCheckpoints("nemesis", root);
+  const preset = presetList.find(item => presetCheckpointId(item) === normalized);
   if (!preset || !preset.releaseTag || !preset.fileName || !preset.checkpointSha256) {
     throw new Error("Selected checkpoint is not an official downloadable release");
   }
@@ -334,7 +356,8 @@ export function localVisionOptions({ root, env = process.env, platform = process
   const get = (key, envKey) => env[envKey] || (typeof settings[key] === "string" ? settings[key] : undefined);
   const explicitPython = get("python", "TT_BEAMER_VISION_PYTHON");
   const explicitCheckpoint = get("checkpoint", "TT_BEAMER_VISION_CHECKPOINT");
-  const checkpoint = explicitCheckpoint || nemesisOnnxCheckpoints
+  const { onnxCheckpoints } = getModelCheckpoints(get("modelId", "TT_BEAMER_VISION_MODEL_ID") || "nemesis", root);
+  const checkpoint = explicitCheckpoint || onnxCheckpoints
     .find(file => isFile(resolve(root, file))) || ".vision/nemesis.pth";
   const onnx = checkpoint.toLowerCase().endsWith(".onnx");
   const python = explicitPython || (!onnx && !isFile(localPython) && isFile(installedPython) ? installedPython : localPython);

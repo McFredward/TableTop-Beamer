@@ -160,6 +160,8 @@
     const boardId = String(state?.selectedBoard || document.getElementById("board-select")?.value || "").trim();
     const boardObj = getActiveBoardObject();
     const cat = String(boardObj?.platform?.gameCategory || boardObj?.gameCategory || "").trim().toLowerCase();
+    const addonBoard = boardObj?.platform?.addon?.board;
+    if (addonBoard && (addonBoard.showPlatformFeatures === true || addonBoard.hideWargameDock === false)) return true;
     if (cat === "boardgame" || cat === "addon" || boardObj?.addonId) return false;
     return boardId === "wargame"
       || cat === "wargame"

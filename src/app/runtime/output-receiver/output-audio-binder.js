@@ -49,10 +49,64 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     logger,
   });
 
+  const addonAudioControllers = new Map(); // moduleUrl -> { isAudible?, stop?, dispose? }
+
+  function anyAddonAudioAudible() {
+    for (const ctrl of addonAudioControllers.values()) {
+      try { if (ctrl?.isAudible?.()) return true; } catch {}
+    }
+    return false;
+  }
+
+  async function syncAddonAudioModules() {
+    if (typeof window === "undefined" || typeof fetch !== "function") return;
+    try {
+      const res = await fetch("/api/platform/extensions", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const exts = Array.isArray(data?.extensions) ? data.extensions : [];
+      const desired = new Set();
+      for (const ext of exts) {
+        const modUrl = typeof ext?.outputAudioModule === "string" ? ext.outputAudioModule : "";
+        if (!modUrl || !modUrl.startsWith(`/extensions/${ext.id}/`)) continue;
+        desired.add(modUrl);
+        if (addonAudioControllers.has(modUrl)) continue;
+        addonAudioControllers.set(modUrl, { loading: true });
+        void import(modUrl).then(async (mod) => {
+          if (!desired.has(modUrl)) return;
+          if (typeof mod?.mountOutputAudio === "function") {
+            const ctrl = await mod.mountOutputAudio({
+              subscribe: sub,
+              getAudioOutput,
+              readSound,
+              wakeOutput,
+              getReadyAt: () => readyAt,
+              onAudibleChange: () => syncShipAmbience(),
+              logger,
+            });
+            addonAudioControllers.set(modUrl, ctrl || {});
+            syncShipAmbience();
+          }
+        }).catch((err) => {
+          addonAudioControllers.delete(modUrl);
+          logger?.warn?.(`[output-audio] Failed to load outputAudioModule '${modUrl}':`, err?.message || err);
+        });
+      }
+      for (const [url, ctrl] of [...addonAudioControllers.entries()]) {
+        if (!desired.has(url)) {
+          try { ctrl?.dispose?.(); } catch {}
+          addonAudioControllers.delete(url);
+        }
+      }
+    } catch { /* offline / test environment without /api/platform/extensions */ }
+  }
+  void syncAddonAudioModules();
+
   function syncShipAmbience() {
     const mix = disconnectedAt === undefined ? ambienceMix : null;
     const foreground = mix !== null && (
       xenoAudio.isAudible() ||
+      anyAddonAudioAudible() ||
       [...active.values(), ...releasing.values()].some(playback => playback.audible)
     );
     shipAmbience.update(mix, foreground);
@@ -82,7 +136,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         } else if (
           (output.state === "suspended" || output.state === "interrupted")
           && disconnectedAt === undefined
-          && (ambienceMix !== null || active.size > 0 || releasing.size > 0 || xenoAudio.isAudible())
+          && (ambienceMix !== null || active.size > 0 || releasing.size > 0 || xenoAudio.isAudible() || anyAddonAudioAudible())
         ) {
           // PipeWire/HDMI audio glitch suspended AudioContext mid-session — auto-resume immediately!
           void wakeOutput(output)?.catch(() => {});
@@ -456,6 +510,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const offDisconnect = sub.onDisconnect?.(() => {
     disconnectedAt ??= Date.now();
     xenoAudio.stop();
+    for (const ctrl of addonAudioControllers.values()) {
+      try { ctrl?.stop?.(); } catch {}
+    }
     syncShipAmbience();
     buffers.clear();
   });

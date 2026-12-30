@@ -11,12 +11,14 @@ import {
   buildVirtualAddonBoards,
   createAddonStorage,
   defineAddonBoard,
+  defineAddonCameraModels,
   defineAddonModels,
   defineAddonSettings,
   getAddonDataDir,
   normalizeAddonRoutePath,
   resolveAddonModelPath,
 } from "./addon-sdk.mjs";
+import { registerCameraModelPresets } from "./camera-vision.mjs";
 import { PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
 
 export function createGenericAiTtsService({
@@ -133,13 +135,20 @@ export function createPlatformExtensionHost({
   platformService,
   aiTtsService = null,
   getBoard,
+  persistBoardProfile = null,
   getCameraFrame = null,
+  getVisionObjects = null,
+  broadcastLiveMessage = null,
   extensionsDir = null,
   builtinAddonsDir = null,
   isExtensionDisabled = null,
   hostHelpers = {},
 }) {
   const extensions = new Map();
+  const apiRoutes = []; // [{ extensionId, prefix, handler }]
+  const lifecycleHooks = new Map(); // extensionId -> { isBoardOverlayActive, onBoardChanged, onTrackReading, getLiveSnapshotSlice }
+  const addonAssets = new Map(); // routePath -> { extensionId, filePath, allowedBaseDir }
+  const addonResources = new Set(); // "/resources/..."
   let discoveryPromise = null;
 
   function normalizeExtensionRoutePath(extensionId, rawPath) {
@@ -189,10 +198,50 @@ export function createPlatformExtensionHost({
         );
       },
       getCameraSnapshot: () => getCameraFrame?.() ?? null,
+      vision: {
+        getObjects: (modelId) => getVisionObjects?.(modelId) ?? null,
+      },
+      boards: {
+        read: (boardId) => getBoard?.(boardId) ?? null,
+        persistProfile: (boardId, patch) => persistBoardProfile ? persistBoardProfile(boardId, patch) : Promise.resolve(false),
+      },
+      broadcast: (envelope) => {
+        if (typeof broadcastLiveMessage === "function") broadcastLiveMessage(envelope);
+      },
+      registerApiRoute: (prefix, handler) => {
+        if (typeof prefix !== "string" || !prefix.startsWith("/api/") || typeof handler !== "function") return;
+        const cleanPrefix = prefix.trim();
+        const idx = apiRoutes.findIndex(r => r.extensionId === extensionId && r.prefix === cleanPrefix);
+        if (idx >= 0) apiRoutes[idx] = { extensionId, prefix: cleanPrefix, handler };
+        else apiRoutes.push({ extensionId, prefix: cleanPrefix, handler });
+      },
+      registerLifecycleHooks: (hooks = {}) => {
+        if (hooks && typeof hooks === "object") {
+          lifecycleHooks.set(extensionId, hooks);
+        }
+      },
+      registerAssetMap: (entries = []) => {
+        for (const item of Array.isArray(entries) ? entries : []) {
+          if (!item || typeof item.route !== "string" || typeof item.filePath !== "string" || typeof item.allowedBaseDir !== "string") continue;
+          addonAssets.set(item.route, { extensionId, filePath: item.filePath, allowedBaseDir: item.allowedBaseDir });
+          if (item.route.startsWith("/resources/")) addonResources.add(item.route);
+        }
+      },
       getAiCapabilities: ai.getCapabilities,
       speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
       promptAi: ai.prompt,
       ai,
+      ...(hostHelpers.aiProviders ? { aiProviders: hostHelpers.aiProviders } : {}),
+      ...(hostHelpers.credentialsStore ? { credentialsStore: hostHelpers.credentialsStore } : {}),
+      ...(hostHelpers.voiceService ? { voiceService: hostHelpers.voiceService } : {}),
+      ...(hostHelpers.rootDir ? { rootDir: hostHelpers.rootDir } : {}),
+      ...(typeof hostHelpers.getSpeechLanguage === "function" ? { getSpeechLanguage: hostHelpers.getSpeechLanguage } : {}),
+      ...(typeof hostHelpers.getActiveBoardId === "function" ? { getActiveBoardId: hostHelpers.getActiveBoardId } : {}),
+      ...(typeof hostHelpers.getCalibrationSurface === "function" ? { getCalibrationSurface: hostHelpers.getCalibrationSurface } : {}),
+      ...(typeof hostHelpers.isCameraConnected === "function" ? { isCameraConnected: hostHelpers.isCameraConnected } : {}),
+      ...(typeof hostHelpers.getCameraStatus === "function" ? { getCameraStatus: hostHelpers.getCameraStatus } : {}),
+      ...(typeof hostHelpers.parseJsonBody === "function" ? { parseJsonBody: hostHelpers.parseJsonBody } : {}),
+      ...(typeof hostHelpers.sendJson === "function" ? { sendJson: hostHelpers.sendJson } : {}),
       ...(typeof hostHelpers.resolveCliBinary === "function" ? { resolveCliBinary: hostHelpers.resolveCliBinary } : {}),
       ...(typeof hostHelpers.extractJsonFromText === "function" ? { extractJsonFromText: hostHelpers.extractJsonFromText } : {}),
     };
@@ -241,6 +290,7 @@ export function createPlatformExtensionHost({
     const dashboardModule = normalizeExtensionRoutePath(extension.id, extension.dashboardModule);
     const settingsModule = normalizeExtensionRoutePath(extension.id, extension.settings?.board ?? extension.settingsModule);
     const outputModule = normalizeExtensionRoutePath(extension.id, extension.outputModule ?? extension.outputScript);
+    const outputAudioModule = normalizeExtensionRoutePath(extension.id, extension.outputAudioModule);
     const rawBoards = Array.isArray(extension.boards) && extension.boards.length > 0
       ? extension.boards
       : (extension.board ? [extension.board] : []);
@@ -253,6 +303,10 @@ export function createPlatformExtensionHost({
     const models = defineAddonModels(extension.id, extension.models, {
       repository: typeof extension.repository === "string" ? extension.repository : "",
     });
+    const cameraModels = defineAddonCameraModels(extension.cameraModels);
+    if (cameraModels.length > 0) {
+      registerCameraModelPresets(cameraModels);
+    }
     const record = {
       sdkVersion: String(extension.sdkVersion || ADDON_SDK_VERSION).slice(0, 24),
       id: extension.id,
@@ -269,9 +323,11 @@ export function createPlatformExtensionHost({
       ...(boards.length > 0 ? { boards } : {}),
       settings,
       models,
+      ...(cameraModels.length > 0 ? { cameraModels } : {}),
       dashboardModule,
       settingsModule,
       outputModule,
+      ...(outputAudioModule ? { outputAudioModule } : {}),
       openPath,
       outputScript: outputModule,
       builtin: extension.builtin === true,
@@ -311,6 +367,16 @@ export function createPlatformExtensionHost({
     const existing = extensions.get(extensionId);
     if (!existing || existing.builtin) return false;
     extensions.delete(extensionId);
+    lifecycleHooks.delete(extensionId);
+    for (let i = apiRoutes.length - 1; i >= 0; i -= 1) {
+      if (apiRoutes[i].extensionId === extensionId) apiRoutes.splice(i, 1);
+    }
+    for (const [k, v] of addonAssets.entries()) {
+      if (v.extensionId === extensionId) {
+        addonAssets.delete(k);
+        addonResources.delete(k);
+      }
+    }
     if (existing.dispose) {
       try {
         await existing.dispose();
@@ -358,6 +424,10 @@ export function createPlatformExtensionHost({
   async function ensureDiscovered() {
     if (discoveryPromise) {
       await discoveryPromise.catch(() => []);
+    }
+    const pendingInits = [...extensions.values()].map(e => e.initPromise).filter(Boolean);
+    if (pendingInits.length) {
+      await Promise.all(pendingInits).catch(() => {});
     }
   }
 
@@ -435,6 +505,103 @@ export function createPlatformExtensionHost({
     }
   }
 
+  function getEditableExtensionBoards() {
+    const out = [];
+    for (const record of extensions.values()) {
+      const list = Array.isArray(record.boards) && record.boards.length > 0
+        ? record.boards
+        : (record.board ? [record.board] : []);
+      for (const b of list) {
+        if (!b?.editable) continue;
+        const built = buildVirtualAddonBoard(toPublicMeta(record), b);
+        if (built) out.push(built);
+      }
+    }
+    return out;
+  }
+
+  function hasBuiltinBoard(boardId) {
+    const target = String(boardId || "").trim().toLowerCase();
+    if (!target) return false;
+    for (const record of extensions.values()) {
+      if (!record.builtin) continue;
+      const list = Array.isArray(record.boards) && record.boards.length > 0
+        ? record.boards
+        : (record.board ? [record.board] : []);
+      if (list.some(b => b?.id === target)) return true;
+    }
+    return false;
+  }
+
+  async function handleApiRoute(req, res, routePath, searchParams) {
+    await ensureDiscovered();
+    for (const entry of apiRoutes) {
+      if (routePath === entry.prefix || routePath.startsWith(entry.prefix)) {
+        const ext = extensions.get(entry.extensionId);
+        if (ext?.initPromise) await ext.initPromise;
+        const handled = await entry.handler(req, res, routePath, searchParams);
+        if (handled) return true;
+      }
+    }
+    return false;
+  }
+
+  function isAnyBoardOverlayActive(boardId) {
+    for (const hooks of lifecycleHooks.values()) {
+      try {
+        if (hooks?.isBoardOverlayActive?.(boardId)) return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  function notifyBoardChanged(boardId) {
+    for (const hooks of lifecycleHooks.values()) {
+      try { hooks?.onBoardChanged?.(boardId); } catch {}
+    }
+  }
+
+  function notifyCameraStatusChanged() {
+    for (const hooks of lifecycleHooks.values()) {
+      try { hooks?.onCameraStatusChanged?.(); } catch {}
+    }
+  }
+
+  function notifyTrackReading(reading) {
+    for (const hooks of lifecycleHooks.values()) {
+      try { void hooks?.onTrackReading?.(reading); } catch {}
+    }
+  }
+
+  function collectLiveSnapshotSlices(boardId) {
+    const merged = {};
+    for (const hooks of lifecycleHooks.values()) {
+      try {
+        const slice = hooks?.getLiveSnapshotSlice?.(boardId);
+        if (slice && typeof slice === "object") Object.assign(merged, slice);
+      } catch {}
+    }
+    return merged;
+  }
+
+  function resolveAddonAsset(routePath) {
+    if (typeof routePath !== "string") return null;
+    const clean = routePath.split(/[?#]/, 1)[0];
+    return addonAssets.get(clean) || null;
+  }
+
+  function listAddonResourcePaths() {
+    return [...addonResources];
+  }
+
+  function getCameraModelPresetsFromExtensions() {
+    const out = [];
+    for (const record of extensions.values()) {
+      if (Array.isArray(record.cameraModels)) out.push(...record.cameraModels);
+    }
+    return out;
+  }
+
   return {
     sdkVersion: ADDON_SDK_VERSION,
     register,
@@ -445,8 +612,19 @@ export function createPlatformExtensionHost({
     list,
     getExtensionBoards,
     getExtensionBoard,
+    getEditableExtensionBoards,
+    hasBuiltinBoard,
+    getCameraModelPresets: getCameraModelPresetsFromExtensions,
     invoke,
     handleRequest,
+    handleApiRoute,
+    isAnyBoardOverlayActive,
+    notifyBoardChanged,
+    notifyCameraStatusChanged,
+    notifyTrackReading,
+    collectLiveSnapshotSlices,
+    resolveAddonAsset,
+    listAddonResourcePaths,
     has: (id) => extensions.has(id),
     getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
     speak: (opts) => aiTtsService ? aiTtsService.speak(opts) : Promise.resolve({ ok: false, synthesized: false }),

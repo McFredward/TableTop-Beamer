@@ -24,7 +24,8 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-e2e-"));
   const runtimeStatePath = path.join(ROOT, "config", "runtime-xeno-ai.json");
   const boardAPath = path.join(ROOT, "config", "boards", "nemesis-board-a.json");
-  const origBoardA = await readFile(boardAPath, "utf8");
+  let origBoardA = null;
+  try { origBoardA = await readFile(boardAPath, "utf8"); } catch {}
   let origRuntime = null;
   try { origRuntime = await readFile(runtimeStatePath, "utf8"); } catch {}
 
@@ -202,7 +203,8 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
   } finally {
     server.kill("SIGTERM");
     await new Promise(r => setTimeout(r, 300));
-    await writeFile(boardAPath, origBoardA, "utf8");
+    if (origBoardA !== null) await writeFile(boardAPath, origBoardA, "utf8");
+    else await rm(boardAPath, { force: true });
     if (origRuntime !== null) await writeFile(runtimeStatePath, origRuntime, "utf8");
     else await rm(runtimeStatePath, { force: true });
     await rm(tmpDir, { recursive: true, force: true });

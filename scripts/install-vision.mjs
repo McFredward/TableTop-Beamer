@@ -7,10 +7,10 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import cameraModels from "../config/camera-models.json" with { type: "json" };
+import { getCameraModelPresets } from "../src/server/camera-vision.mjs";
 import { localVisionOptions } from "../src/server/managed-vision.mjs";
 
-const edgeCheckpoints = cameraModels.models.find(model => model.id === "nemesis").checkpoints
+const edgeCheckpoints = (getCameraModelPresets().find(model => model.id === "nemesis")?.checkpoints ?? [])
   .filter(item => item.backend === "onnx");
 const edge = edgeCheckpoints.find(item => item.releaseTag);
 const release = `https://github.com/McFredward/TableTop-Beamer/releases/download/${edge.releaseTag}`;

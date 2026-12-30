@@ -25,10 +25,30 @@ from board_vision import (
 from lockdown_token_review import review_lockdown_tokens
 
 
+def _load_camera_model_presets():
+    root = Path(__file__).resolve().parents[1]
+    models = []
+    candidates = [
+        *sorted((root / "builtin-addons").glob("*/camera-models.json")),
+        *sorted((root / "extensions").glob("*/camera-models.json")),
+        root / "config" / "camera-models.json",
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data.get("models"), list):
+                models.extend(data["models"])
+        except Exception:
+            continue
+    return {"models": models}
+
+
 def identify_checkpoint(checkpoint, model_id=None):
     with checkpoint.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    presets = json.loads((Path(__file__).resolve().parents[1] / "config" / "camera-models.json").read_text(encoding="utf-8"))
+    presets = _load_camera_model_presets()
     preset = next(({**entry, **variant} for entry in presets["models"]
                    for variant in entry.get("checkpoints", [entry]) if variant["checkpointSha256"] == digest), {})
     stable_id = model_id or preset.get("id", "checkpoint-" + digest[:20])

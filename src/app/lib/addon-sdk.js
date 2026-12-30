@@ -1,4 +1,4 @@
-// TableTop Beamer Client Add-on SDK (v1.2.0)
+// TableTop Beamer Client Add-on SDK (v1.3.0)
 // Provides Obsidian design-system UI primitives, scoped stylesheet management,
 // board-canvas overlay & projector HUD hooks, synchronized boardState & actions,
 // board tap hit-testing, audio/TTS, SSE subscriptions, camera, and AI helpers
@@ -10,7 +10,7 @@ import {
   warpRgbaWithLut,
 } from "../runtime/vision/live-table-camera.js";
 
-export const ADDON_SDK_VERSION = "1.2.0";
+export const ADDON_SDK_VERSION = "1.3.0";
 
 /**
  * Shared canvas overlay & /ssr HUD registry consumed by `runtime-draw-loop.js`.

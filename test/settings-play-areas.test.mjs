@@ -111,7 +111,7 @@ test("legacy packages retain Outside IDs, convert single hulls and preserve empt
 });
 
 test("Lockdown A joins adjacent outside regions and cuts sandstorm holes around outdoor power symbols", () => {
-  const file = new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url);
+  const file = new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-a.json", import.meta.url);
   const { board } = JSON.parse(readFileSync(file, "utf8"));
   const outside = board.playAreas.filter(area => area.kind === "outside");
   const contains = (x, y, polygon) => {
@@ -147,8 +147,8 @@ test("Lockdown A joins adjacent outside regions and cuts sandstorm holes around 
 });
 
 test("Lockdown B has a printed-board image and shields rooms and corridors from Outside effects", () => {
-  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"));
-  const image = readFileSync(new URL(`..${board.metadata.imageSrc}`, import.meta.url));
+  const { board } = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"));
+  const image = readFileSync(new URL(`../builtin-addons/nemesis${board.metadata.imageSrc}`, import.meta.url));
   assert.equal(image.readUInt32BE(16), 2500);
   assert.equal(image.readUInt32BE(20), 1667);
   assert.equal(board.playAreaLayoutVersion, layout.PLAY_AREA_LAYOUT_VERSION);
@@ -179,7 +179,7 @@ test("Lockdown B has a printed-board image and shields rooms and corridors from 
 
 test("Lockdown defaults illuminate the corresponding printed alert rooms and the three Mars mine lights", () => {
   for (const [side, roomNumber] of [["a", "012"], ["b", "017"]]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-lockdown-${side}.json`, import.meta.url), "utf8"));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-lockdown-${side}.json`, import.meta.url), "utf8"));
     const room = board.roomCatalog.find(entry => entry.name === roomNumber);
     const consoles = board.roomFx.animations.find(effect => effect.id === "alert-room-consoles");
     assert.deepEqual(consoles.defaultRoomIds, [room.id]);

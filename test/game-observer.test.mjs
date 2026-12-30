@@ -372,7 +372,7 @@ test("a readable empty self-destruct track switches off the alarm and ignores th
 });
 
 test("Nemesis Board B reads its own tracks and applies the same piece rules to its rooms", () => {
-  const definition = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-b.json", import.meta.url), "utf8")).board;
+  const definition = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-b.json", import.meta.url), "utf8")).board;
   const b = makeGameLayout(definition, { at: point => point }, 1, 1);
   assert.equal(b.cryo.name, "008");
   assert.equal(b.slots.length, 23);
@@ -397,7 +397,7 @@ test("Nemesis Board B reads its own tracks and applies the same piece rules to i
 
 test("counter automation uses the selected board's cryochamber and validates both thresholds", () => {
   for (const [side, roomName] of [["a", "011"], ["b", "008"]]) {
-    const definition = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url), "utf8")).board;
+    const definition = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${side}.json`, import.meta.url), "utf8")).board;
     const room = definition.roomCatalog.find(room => room.name === roomName);
     const rules = trackAnimationBindings(definition);
     assert.deepEqual(rules.map(rule => [rule.track, rule.scope, rule.roomId, rule.definition.id]),

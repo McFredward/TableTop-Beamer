@@ -12,7 +12,7 @@ const wholeShip = "/resources/sounds/ambience/nemesis-ship-fire.ogg";
 test("the saved animation mix counts active instances and switches to the configured fire stage", async () => {
   const boardId = "nemesis-board-a";
   const now = 10000;
-  const getBoard = async key => JSON.parse(await readFile(new URL(`../config/boards/${key}.json`, import.meta.url))).board;
+  const getBoard = async key => JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${key}.json`, import.meta.url))).board;
   const ambient = boardShipAmbience(await getBoard(boardId));
   assert(boardShipAmbience(await getBoard("nemesis-board-b")));
   const effect = (options = {}) => ({ boardId, scope: "room", type: "feuer", startedAtEpochMs: now - 100, ...options });
@@ -42,9 +42,9 @@ test("the saved animation mix counts active instances and switches to the config
 test("Lockdown uses the original Nemesis machinery with gentle background wind", async () => {
   const storm = "/resources/sounds/ambience/lockdown-mars-dust.ogg";
   for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+    const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
     const config = boardShipAmbience(board);
-    const original = JSON.parse(await readFile(new URL(`../config/boards/nemesis-board-${boardId.at(-1)}.json`, import.meta.url))).board;
+    const original = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/nemesis-board-${boardId.at(-1)}.json`, import.meta.url))).board;
     assert.equal(config.layers.length, 3);
     assert.deepEqual(config.layers.slice(0, 2), boardShipAmbience(original).layers);
     const at = 10000;
@@ -60,7 +60,7 @@ test("the Nemesis finales transition from jump ambience to local fire and then s
   const drive = "/resources/sounds/ambience/nemesis-hyperspace-drive.ogg";
   assert((await readFile(new URL(`..${drive}`, import.meta.url))).length > 0);
   for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
-    const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+    const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
     const ambience = boardShipAmbience(board);
     const start = 10_000;
     const instance = (type, startedAtEpochMs, cameraEventPriority) => {
@@ -111,7 +111,7 @@ test("loop preparation bridges a hard original seam on both channels", () => {
 
 test("alien cues are silent at zero, become more frequent, and use the separate master volume", async () => {
   const boardId = "nemesis-board-a";
-  const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
   board.shipAmbience.volume = .35;
   const config = boardShipAmbience(board);
   const scene = count => shipAmbienceScene(config, boardId, [], 10000, null, count).mix;
@@ -125,7 +125,7 @@ test("alien cues are silent at zero, become more frequent, and use the separate 
 
 test("alien calls occasionally replace movement sounds and never follow another call in the regular mix", async () => {
   const boardId = "nemesis-board-a";
-  const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
   const config = boardShipAmbience(board);
   const profile = shipAmbienceScene(config, boardId, [], 10000, null, 2).mix.alien;
   const regular = chooseAlienAmbienceSound(profile, null, () => .5);
@@ -140,7 +140,7 @@ test("alien calls occasionally replace movement sounds and never follow another 
 
 test("all Nemesis boards configure distant alien shrieks whose assets exist on disk", async () => {
   for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+    const board = JSON.parse(await readFile(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url))).board;
     const alien = boardShipAmbience(board)?.alienSounds;
     assert.ok(alien, `${boardId} should configure alienSounds`);
     assert.ok(alien.rareAssets.length >= 5, `${boardId} should include multiple distant shriek variations`);

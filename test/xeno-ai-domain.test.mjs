@@ -89,7 +89,7 @@ test("All 4 Nemesis & Lockdown topologies satisfy {1,2,3,4} invariant and match 
     assert.equal(isLockdownBoard(boardId), expectedLockdown);
     assert.deepEqual(validateBoardTopology(boardId), []);
 
-    const boardJson = JSON.parse(readFileSync(path.join(ROOT, "config/boards", `${boardId}.json`), "utf8")).board;
+    const boardJson = JSON.parse(readFileSync(path.join(ROOT, "builtin-addons", "nemesis", "boards", `${boardId}.json`), "utf8")).board;
     const roomNames = new Set(boardJson.roomCatalog.map(r => r.name));
     const roomIds = new Set(boardJson.roomCatalog.map(r => r.id));
     const topo = getBoardTopology(boardId);

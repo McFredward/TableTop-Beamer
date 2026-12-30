@@ -67,7 +67,7 @@ test("model progress follows the selected board and the current observer lease",
 
 test("Lockdown power slot triggers expand into staggered S01-S03 clusters and clean up members on disable", () => {
   for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
-    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url), "utf8"));
+    const { board } = JSON.parse(readFileSync(new URL(`../builtin-addons/nemesis/boards/${boardId}.json`, import.meta.url), "utf8"));
     const powerDef = board.roomFx.animations.find(item => item.id === "facility-power-light");
     const nonSlot = board.roomCatalog.find(room => room.name === "018");
     assert.equal(resolveCameraSlotCluster(board, powerDef, nonSlot.id), null);

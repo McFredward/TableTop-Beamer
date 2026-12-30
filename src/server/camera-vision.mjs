@@ -1,3 +1,6 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { jpegDimensions } from "./output-camera-upload.mjs";
 import cameraModelPresets from "../../config/camera-models.json" with { type: "json" };
 
@@ -16,8 +19,41 @@ const modelErrors = new Set(["checkpoint", "dependencies", "device", "frame-size
 const visionVariants = /^(seg-nano|seg-large|seg-2xlarge|large|ecdet-m)$/;
 const visionWeights = /^(pretrained|checkpoint)$/;
 const visionDevices = /^(cpu|cuda|migraphx|directml|coreml)$/;
-const modelEffectAliases = new Map(cameraModelPresets.models.filter(model => model.effectAliases)
-  .map(model => [model.id, model.effectAliases]));
+const registeredCameraModels = new Map();
+const modelEffectAliases = new Map();
+
+export function registerCameraModelPresets(models = []) {
+  if (!Array.isArray(models)) return;
+  for (const model of models) {
+    if (!model || typeof model !== "object" || typeof model.id !== "string" || !model.id.trim()) continue;
+    const id = model.id.trim();
+    registeredCameraModels.set(id, model);
+    if (model.effectAliases && typeof model.effectAliases === "object") {
+      modelEffectAliases.set(id, model.effectAliases);
+    }
+  }
+}
+
+export function getCameraModelPresets() {
+  return [...registeredCameraModels.values()];
+}
+
+function seedCameraModelPresetsFromBuiltinAddons() {
+  const builtinDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "builtin-addons");
+  if (!existsSync(builtinDir)) return;
+  try {
+    for (const entry of readdirSync(builtinDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const modelsPath = path.join(builtinDir, entry.name, "camera-models.json");
+      if (!existsSync(modelsPath)) continue;
+      const parsed = JSON.parse(readFileSync(modelsPath, "utf8"));
+      if (Array.isArray(parsed?.models)) registerCameraModelPresets(parsed.models);
+    }
+  } catch { /* ignore */ }
+}
+
+seedCameraModelPresetsFromBuiltinAddons();
+registerCameraModelPresets(cameraModelPresets?.models ?? []);
 
 function validContours(contours) {
   return Array.isArray(contours) && contours.length <= 2 && contours.every(polygon =>

@@ -1208,11 +1208,15 @@ function detectClassicDashboardContent() {
 }
 
 function isAddonBoardActive() {
+  const active = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.();
+  const addonBoard = active?.platform?.addon?.board;
+  if (addonBoard && (addonBoard.hideWargameDock === false || addonBoard.showPlatformFeatures === true)) {
+    return false;
+  }
   const cat = String(snapshot?.config?.gameCategory || "").trim().toLowerCase();
   if (cat === "addon") return true;
-  const active = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.();
-  if (active && (active.addonId || active.platform?.gameCategory === "addon")) return true;
-  return document.body?.dataset?.addonActive === "1";
+  if (active && (active.platform?.gameCategory === "addon" || (active.addonId && addonBoard?.hideWargameDock !== false))) return true;
+  return document.body?.dataset?.addonActive === "1" && document.body?.dataset?.addonHideWargame !== "0";
 }
 
 function shouldDockModularTools() {
@@ -1482,7 +1486,7 @@ function renderMobileStageChrome() {
 
   // 2A. Classic Board Game & Add-on Fullscreen Mode (Nemesis, Frostpunk, Add-ons — Desktop & Mobile!)
   if (!isModularBoard) {
-    const isAddonBoard = document.body?.dataset?.addonActive === "1";
+    const isAddonBoard = document.body?.dataset?.addonActive === "1" && document.body?.dataset?.addonHideClassic !== "0";
     const boardSel = document.getElementById("board-select");
     const boardTitle = boardSel?.selectedOptions?.[0]?.textContent?.trim() || "Board";
     const qToggle = document.getElementById("quick-mode-toggle");

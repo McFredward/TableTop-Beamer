@@ -87,8 +87,11 @@ function initSsrOutputHost() {
     const boardId = activeBoardId || currentBoard?.id || "";
     const targetExt = boardId
       ? (resolveExtensionForBoard(currentBoard || { id: boardId }, extensions)
-        || extensions.find(ext => ext?.board?.id === boardId)
+        || extensions.find(ext => ext?.board?.id === boardId || (Array.isArray(ext?.boards) && ext.boards.some(b => b?.id === boardId)))
         || null)
+      : null;
+    const targetBoardDesc = targetExt
+      ? ((Array.isArray(targetExt.boards) ? targetExt.boards.find(b => b?.id === boardId) : null) || targetExt.board || null)
       : null;
 
     const moduleUrl = targetExt?.outputModule || targetExt?.outputScript || null;
@@ -120,8 +123,8 @@ function initSsrOutputHost() {
 
     const sdk = createAddonClientContext({
       addonId: targetExt.id,
-      boardId: targetExt.board?.id || boardId,
-      board: targetExt.board || null,
+      boardId: targetBoardDesc?.id || boardId,
+      board: targetBoardDesc,
       outputHost,
       localClient: true,
     });
@@ -145,7 +148,7 @@ function initSsrOutputHost() {
         return;
       }
       mounted = { addonId: targetExt.id, boardId, moduleUrl, sdk, cleanup };
-      if (document.body && targetExt.board?.hideRoomLabels === true) {
+      if (document.body && targetBoardDesc?.hideRoomLabels === true) {
         document.body.dataset.addonHideRoomLabels = "1";
       }
     } catch (err) {
@@ -698,14 +701,15 @@ function initDashboardExtensionsHost() {
 
   function syncDashboardHostVisibility() {
     const isAddon = Boolean(state.mounted);
+    const hasDashboardContent = Boolean(isAddon && dashboardHost && dashboardHost.childElementCount > 0);
     const inSettings = controlPanel?.dataset?.activeView === "settings";
     if (dashboardHost) {
-      dashboardHost.classList.toggle("modular-panel-hidden", !isAddon);
+      dashboardHost.classList.toggle("modular-panel-hidden", !hasDashboardContent);
       if (inSettings) {
         dashboardHost.hidden = true;
       } else {
-        dashboardHost.hidden = !isAddon;
-        if (isAddon) {
+        dashboardHost.hidden = !hasDashboardContent;
+        if (hasDashboardContent) {
           dashboardHost.classList.remove("view-hidden");
           dashboardHost.setAttribute("aria-hidden", "false");
           if ("inert" in dashboardHost) dashboardHost.inert = false;
@@ -772,7 +776,12 @@ function initDashboardExtensionsHost() {
       } : null);
 
     const isAddonBoard = Boolean(
-      targetBoard && (targetBoard.addonId || targetBoard.platform?.gameCategory === "addon" || addonMeta?.board?.id === targetBoard.id),
+      targetBoard && (
+        targetBoard.addonId
+        || targetBoard.platform?.gameCategory === "addon"
+        || addonMeta?.board?.id === targetBoard.id
+        || (Array.isArray(addonMeta?.boards) && addonMeta.boards.some(b => b?.id === targetBoard.id))
+      ),
     );
     const moduleUrl = addonMeta?.dashboardModule || null;
     if (
@@ -807,7 +816,10 @@ function initDashboardExtensionsHost() {
       return;
     }
 
-    const boardDesc = addonMeta.board || targetBoard.platform?.addon?.board || {};
+    const boardDesc = (Array.isArray(addonMeta.boards) ? addonMeta.boards.find(b => b?.id === targetBoard.id) : null)
+      || targetBoard.platform?.addon?.board
+      || addonMeta.board
+      || {};
     if (document.body) {
       document.body.dataset.addonActive = "1";
       document.body.dataset.addonBoardId = targetBoard.id;
