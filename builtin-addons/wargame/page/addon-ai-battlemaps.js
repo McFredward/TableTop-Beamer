@@ -1,0 +1,1467 @@
+// Local Battlemap AI Modules (Battlemap Video Animator I2V + Battlemap AI Editor Inpainting)
+// for the Wargame / RPG Add-on.
+//
+// Loaded as a Wargame bootModule so the Battlemap Library & Editor always have access to
+// capability summaries, prompt templates, quantization prefs, and the guided install dialog,
+// while also rendering the `i2v` and `inpaint` tabs inside Settings -> AI.
+
+const PREFS_KEY = "tt-beamer.ai-studio.prefs.v1";
+
+const FALLBACK_I2V_MODELS = Object.freeze([
+  Object.freeze({
+    id: "wan22-ti2v-5b",
+    name: "Wan 2.2 TI2V-5B (Balanced)",
+    simpleLabel: "Wan 2.2 TI2V-5B",
+    minVramGb: 12,
+    diskGb: 32,
+    vramLabel: "12+ GB VRAM",
+    diskLabel: "~32 GB Disk",
+    license: "Apache 2.0",
+    loopSupport: "Seamless loop",
+    summary: "Great quality and speed for 12–16 GB graphics cards. Animates water, fire, and foliage while keeping the map sharp.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+      fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 9 }),
+      bf16: Object.freeze({ vramGb: 20, vramOffloadGb: 14 }),
+    }),
+  }),
+  Object.freeze({
+    id: "wan21-flf2v-14b-fp8",
+    name: "Wan 2.2 I2V-A14B (High Quality · 4-bit)",
+    simpleLabel: "Wan 2.2 I2V-A14B",
+    minVramGb: 22,
+    diskGb: 22,
+    vramLabel: "24 GB VRAM",
+    diskLabel: "~22 GB Disk",
+    license: "Apache 2.0",
+    loopSupport: "Seamless loop",
+    summary: "Flagship 27B Dual-Expert MoE video model (pre-quantized 4-bit NF4) for 24 GB graphics cards. Compact ~22 GB download with top visual coherence.",
+    preferredAutoQuant: "nf4",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
+      fp8: Object.freeze({ vramGb: 24, vramOffloadGb: 18 }),
+      bf16: Object.freeze({ vramGb: 40, vramOffloadGb: 30 }),
+    }),
+  }),
+  Object.freeze({
+    id: "ltx-video-distilled",
+    name: "LTX-Video 0.9.5 (Fast)",
+    simpleLabel: "LTX-Video 0.9.5",
+    minVramGb: 10,
+    diskGb: 24,
+    vramLabel: "10+ GB VRAM",
+    diskLabel: "~24 GB Disk",
+    license: "Open Weights",
+    loopSupport: "Fast + crossfade loop",
+    summary: "Fastest clip generation (~30–60s) with automatic seamless loop fade. Smallest video model download (~24 GB disk).",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+      fp8: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
+      bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
+    }),
+  }),
+]);
+
+const FALLBACK_INPAINT_MODELS = Object.freeze([
+  Object.freeze({
+    id: "flux2-klein-4b",
+    name: "FLUX.2 Klein 4B (Fast & Zero Account · Recommended)",
+    simpleLabel: "FLUX.2 Klein 4B",
+    minVramGb: 10,
+    diskGb: 15,
+    vramLabel: "10+ GB VRAM (8 GB w/ RAM)",
+    diskLabel: "~15 GB Disk",
+    license: "Apache 2.0",
+    summary: "Ultra-fast 2026 4-step unified model by Black Forest Labs. Battlemap inpainting AND prompt-to-battlemap generation (~3–5s warm on RTX 4090, no account needed).",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 9, vramOffloadGb: 6 }),
+      fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 8 }),
+      bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 11 }),
+    }),
+  }),
+  Object.freeze({
+    id: "flux2-klein-9b",
+    name: "FLUX.2 Klein 9B (Higher World Context · HF Token)",
+    simpleLabel: "FLUX.2 Klein 9B",
+    minVramGb: 12,
+    diskGb: 33,
+    vramLabel: "12+ GB VRAM (20+ GB ideal)",
+    diskLabel: "~33 GB Disk",
+    license: "FLUX Non-Commercial",
+    hfLicenseUrl: "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
+    summary: "Larger 9B unified 4-step FLUX.2 model with Qwen3-8B encoder for stronger spatial scale & seamless edge integration (~5–8s warm on RTX 4090). Requires free HuggingFace token.",
+    preferredAutoQuant: "nf4",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 12, vramOffloadGb: 8 }),
+      fp8: Object.freeze({ vramGb: 18, vramOffloadGb: 12 }),
+      bf16: Object.freeze({ vramGb: 35, vramOffloadGb: 24 }),
+    }),
+  }),
+  Object.freeze({
+    id: "qwen-image-edit-2511",
+    name: "Qwen-Image-Edit 2511 (20B Vision-Language Editor)",
+    simpleLabel: "Qwen-Image-Edit 2511",
+    minVramGb: 12,
+    diskGb: 17,
+    vramLabel: "12+ GB VRAM (8 GB w/ RAM)",
+    diskLabel: "~17 GB Disk",
+    license: "CC-BY-NC-SA 4.0 (4-bit)",
+    summary: "20B vision-language map editor (pre-quantized 4-bit NF4 + Lightning 4/8-step) for complex prompt instructions. No account needed.",
+    preferredAutoQuant: "nf4",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 18, vramOffloadGb: 10 }),
+      fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
+      bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
+    }),
+  }),
+]);
+
+const LOOP_STRATEGIES = Object.freeze([
+  { id: "flf2v-native", label: "Automatic seamless loop (Recommended)" },
+  { id: "ffmpeg-crossfade", label: "Crossfade loop (scripts/loop_video.sh)" },
+]);
+
+const INPAINT_SPEED_MODES = Object.freeze([
+  { id: "turbo", label: "Draft (Fastest · 896px)", shortLabel: "Draft", desc: "Lower resolution (896px) & minimum steps — fastest for quick live-table previews (~2–6s warm)." },
+  { id: "fast", label: "Balanced (Recommended · 1024px)", shortLabel: "Balanced", desc: "Full 1024px resolution with fast steps (4-step FLUX.2 / 8-step Qwen Lightning) — best speed & crispness (~3–12s warm)." },
+  { id: "quality", label: "High Detail (Extra Steps · 1024px)", shortLabel: "High Detail", desc: "Full 1024px resolution with extra refinement steps (8-step FLUX.2 / 20-step full CFG Qwen) — maximum fine detail, slower." },
+]);
+
+const DEFAULT_AI_PROMPTS = Object.freeze({
+  i2vSystemPrompt:
+    "Completely empty uninhabited top-down 2D tabletop battlemap with a fixed locked overhead camera. All solid architecture, structures, ground, and immovable props stay completely motionless and rigidly fixed in place. {prompt}. Smooth seamless looping ambient motion strictly on existing lightweight environmental elements while overall lighting stays even.",
+  i2vNegativePrompt:
+    "worst quality, low quality, blurry, jittery, distorted, warping, morphing geometry, sliding objects, shifting architecture, floating objects, flickering brightness, exposure shift, camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark, animals, birds, insects, creatures, monsters, people, humans, characters, tiny figures, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects",
+  inpaintSystemPrompt:
+    "Replace the entire {tint} tinted area of this top-down 2D tabletop battlemap with {prompt}, completely removing all {tint} tint so only natural map artwork remains. Fill the full tinted space with compact, realistically miniature-scaled top-down features strictly proportioned to neighboring map objects and any square grid (strictly 90-degree flat bird's-eye overhead view looking straight down, never oversized or tilted). Match the surrounding map's exact illustration style, ink linework, texture density, color palette, directional lighting, and cast ground shadows. Where the tinted boundary crosses existing structures or overhanging elements, blend and finish their edges organically with zero straight cuts or hard seams, while leaving everything outside the tinted region unchanged.",
+  inpaintNegativePrompt:
+    "pink tint, magenta highlight, cyan tint, red border, straight cut edge, hard seam, pasted sticker, oversized object, mismatched style, mismatched scale, mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark",
+  generateSystemPrompt:
+    "Strictly 90-degree vertical top-down overhead map view looking straight down at {prompt}. Uninhabited empty scene, edge-to-edge full-bleed flat orthographic overhead ground view, highly detailed authentic surfaces, lighting, and atmosphere strictly matching the described setting.",
+  generateNegativePrompt:
+    "isometric, 3d perspective, tilted angle, side view, characters, people, miniatures, text, watermark, frame, border, blurry",
+});
+
+const mountedPanels = { i2v: null, inpaint: null };
+
+function ensureLocalInstallDialogDom() {
+  if (typeof document === "undefined" || !document.body) return null;
+  let dlg = document.getElementById("ai-local-model-install-dialog");
+  if (dlg) return dlg;
+  dlg = document.createElement("dialog");
+  dlg.id = "ai-local-model-install-dialog";
+  dlg.className = "camera-preview xeno-setup-dialog xeno-voice-install-dialog";
+  dlg.setAttribute("aria-labelledby", "ai-local-install-title");
+  dlg.innerHTML = `
+    <header class="camera-preview-header">
+      <h2 id="ai-local-install-title">Automatic AI Setup</h2>
+    </header>
+    <ol id="ai-local-install-steps" class="xeno-wizard-steps ai-install-steps" aria-label="Setup steps">
+      <li class="xeno-wizard-step is-current" data-install-step="1">1. Ready</li>
+      <li class="xeno-wizard-step" data-install-step="2">2. Installing</li>
+      <li class="xeno-wizard-step" data-install-step="3">3. Done</li>
+    </ol>
+    <p id="ai-local-install-desc" class="xeno-ai-setup-dialog-text"></p>
+    <ul id="ai-local-install-checklist" class="ai-wizard-checklist"></ul>
+    <div id="ai-local-install-model-box" class="ai-advanced-body">
+      <label class="ai-studio-field">
+        <span>AI Model</span>
+        <select id="ai-local-install-model-select"></select>
+      </label>
+      <div id="ai-local-install-token-wrap" class="ai-studio-field ai-install-token-field" hidden>
+        <span>HuggingFace Token (required for this model)</span>
+        <div class="ai-hf-link-row">
+          <a id="ai-local-install-hf-token-link" class="rd-btn rd-btn-ghost ai-hf-link-btn" href="https://huggingface.co/settings/tokens/new?tokenType=read&amp;name=TableTop-Beamer" target="_blank" rel="noopener noreferrer">Create Token on HuggingFace ↗</a>
+          <a id="ai-local-install-hf-license-link" class="rd-btn rd-btn-ghost ai-hf-link-btn" href="https://huggingface.co/black-forest-labs/FLUX.2-klein-9B" target="_blank" rel="noopener noreferrer" hidden>Accept Model License ↗</a>
+        </div>
+        <input id="ai-local-install-token" type="password" autocomplete="off" placeholder="hf_… (paste your Read token here)" />
+      </div>
+    </div>
+    <div id="ai-local-install-progress-box" class="xeno-voice-install-progress-box" hidden>
+      <div class="xeno-install-progress-head">
+        <span id="ai-local-install-stage">Preparing automatic setup…</span>
+        <span class="ai-progress-head-right">
+          <span id="ai-local-install-eta" class="ai-eta-badge" hidden></span>
+          <strong id="ai-local-install-pct">0%</strong>
+        </span>
+      </div>
+      <div class="xeno-voice-progress">
+        <div id="ai-local-install-fill" class="xeno-voice-progress-fill" style="width: 0%"></div>
+      </div>
+      <div id="ai-local-install-detail" class="ai-install-detail-line"></div>
+    </div>
+    <div id="ai-local-install-done" class="ai-wizard-done-box" hidden>
+      <span class="ai-wizard-done-icon" aria-hidden="true">✓</span>
+      <span><strong>All set!</strong> Ready to use right now.</span>
+    </div>
+    <p id="ai-local-install-error" class="xeno-verify-status is-error" hidden></p>
+    <div class="app-update-actions">
+      <button id="ai-local-install-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
+      <button id="ai-local-install-abort" class="rd-btn rd-btn-ghost is-danger" type="button" hidden>Stop</button>
+      <button id="ai-local-install-confirm" class="rd-btn rd-btn-primary" type="button">Start automatic setup</button>
+    </div>
+  `;
+  document.body.append(dlg);
+  return dlg;
+}
+
+export function formatEtaBadge(etaSec) {
+  const s = Math.round(Number(etaSec));
+  if (!Number.isFinite(s) || s <= 0 || s > 86400) return "";
+  if (s < 60) return `ETA ~${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem >= 5 ? `ETA ~${m}m ${rem}s` : `ETA ~${m}m`;
+  const h = Math.floor(m / 60);
+  return `ETA ~${h}h ${m % 60}m`;
+}
+
+function buildFallbackQuantOptions(model, rep) {
+  if (Array.isArray(model?.quantizationOptions) && model.quantizationOptions.length) {
+    return model.quantizationOptions;
+  }
+  const vramGb = Number(rep?.vramTotalGb) || 0;
+  const gpuDetected = Boolean(rep?.gpuDetected);
+  const gpuName = rep?.gpuName || "GPU";
+  const profiles = model?.quantizationProfiles || {
+    nf4: { vramGb: 14, vramOffloadGb: 10 },
+    fp8: { vramGb: 24, vramOffloadGb: 16 },
+    bf16: { vramGb: 40, vramOffloadGb: 30 },
+  };
+  const metas = {
+    nf4: { label: "4-bit NF4 (Fastest · Low VRAM)", shortLabel: "4-bit NF4" },
+    fp8: { label: "8-bit FP8 (High Precision)", shortLabel: "8-bit FP8" },
+    bf16: { label: "Full Precision BF16 (Unquantized)", shortLabel: "BF16 (Full)" },
+  };
+  let recId = "nf4";
+  if (gpuDetected) {
+    for (const qid of ["bf16", "fp8", "nf4"]) {
+      if (vramGb + 0.6 >= (profiles[qid]?.vramGb || 999)) {
+        recId = qid;
+        break;
+      }
+    }
+  }
+  const concrete = ["nf4", "fp8", "bf16"].map((qid) => {
+    const p = profiles[qid];
+    const exceedsVram = gpuDetected ? (vramGb + 0.6) < p.vramGb : false;
+    const severeOverflow = gpuDetected ? (vramGb + 0.6) < p.vramOffloadGb : false;
+    const warning = exceedsVram
+      ? (severeOverflow
+        ? `Requires ~${p.vramGb} GB VRAM (detected: ${vramGb.toFixed(1)} GB on ${gpuName}). Exceeds GPU memory even with CPU offload — generation will be very slow or fail.`
+        : `Needs ~${p.vramGb} GB VRAM for full GPU speed (detected: ${vramGb.toFixed(1)} GB on ${gpuName}). Exceeds VRAM and will offload to system RAM (noticeably slower).`)
+      : "";
+    return {
+      id: qid,
+      label: metas[qid].label,
+      shortLabel: metas[qid].shortLabel,
+      vramGb: p.vramGb,
+      vramOffloadGb: p.vramOffloadGb,
+      exceedsVram,
+      severeOverflow,
+      recommended: qid === recId,
+      warning,
+    };
+  });
+  const rec = concrete.find(o => o.id === recId) || concrete[0];
+  return [
+    {
+      id: "auto",
+      label: `Automatic (${rec.shortLabel} · ~${rec.vramGb} GB)`,
+      shortLabel: `Auto (${rec.shortLabel})`,
+      resolvedId: rec.id,
+      vramGb: rec.vramGb,
+      vramOffloadGb: rec.vramOffloadGb,
+      exceedsVram: rec.exceedsVram,
+      severeOverflow: rec.severeOverflow,
+      recommended: true,
+      warning: rec.warning,
+    },
+    ...concrete,
+  ];
+}
+
+function loadPrefs() {
+  const defaults = {
+    i2vEnabled: false,
+    i2vModel: "wan22-ti2v-5b",
+    i2vQuantization: "auto",
+    i2vLoopStrategy: "flf2v-native",
+    i2vSystemPrompt: "",
+    i2vNegativePrompt: "",
+    inpaintEnabled: false,
+    inpaintModel: "flux2-klein-4b",
+    inpaintQuantization: "auto",
+    inpaintSpeedMode: "fast",
+    inpaintSystemPrompt: "",
+    inpaintNegativePrompt: "",
+    generateSystemPrompt: "",
+    generateNegativePrompt: "",
+  };
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    const merged = { ...defaults, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+    if (!["flux2-klein-4b", "flux2-klein-9b", "qwen-image-edit-2511"].includes(merged.inpaintModel)) {
+      merged.inpaintModel = "flux2-klein-4b";
+    }
+    if (!["auto", "nf4", "fp8", "bf16"].includes(merged.inpaintQuantization)) merged.inpaintQuantization = "auto";
+    if (!["auto", "nf4", "fp8", "bf16"].includes(merged.i2vQuantization)) merged.i2vQuantization = "auto";
+    if (!["fast", "turbo", "quality"].includes(merged.inpaintSpeedMode)) merged.inpaintSpeedMode = "fast";
+    return merged;
+  } catch {
+    return defaults;
+  }
+}
+
+function savePrefs(p) {
+  try {
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  } catch {}
+}
+
+const prefs = loadPrefs();
+const hwState = { loading: false, loaded: false, report: null, error: "" };
+const modelsState = { loaded: false, status: null };
+let installPollTimer = null;
+let lastRenderedStatusKey = "";
+let activeDialogModelId = null;
+let activeDialogModuleKey = null;
+
+function getModelsForModule(moduleKey) {
+  return hwState.report?.modules?.[moduleKey]?.models?.length
+    ? hwState.report.modules[moduleKey].models
+    : (moduleKey === "i2v" ? FALLBACK_I2V_MODELS : FALLBACK_INPAINT_MODELS);
+}
+
+function findModelInfo(modelId) {
+  const m1 = getModelsForModule("i2v").find(m => m.id === modelId);
+  if (m1) return { model: m1, moduleKey: "i2v" };
+  const m2 = getModelsForModule("inpaint").find(m => m.id === modelId);
+  if (m2) return { model: m2, moduleKey: "inpaint" };
+  return null;
+}
+
+function resolveBestModelIdForModule(moduleKey) {
+  const modHw = hwState.report?.modules?.[moduleKey];
+  const models = getModelsForModule(moduleKey);
+  const currentId = moduleKey === "i2v" ? prefs.i2vModel : prefs.inpaintModel;
+  const current = models.find(m => m.id === currentId);
+  if (current && (!hwState.report || current.compatible !== false)) return current.id;
+  return modHw?.recommendedModelId || models[0]?.id || null;
+}
+
+function buildStatusStructuralKey(st) {
+  if (!st) return "";
+  const inst = Object.keys(st.models || {}).filter(k => st.models[k]?.installed).sort().join(",");
+  return `${st.installing ? 1 : 0}|${st.targetModelId || ""}|${st.error || ""}|${inst}`;
+}
+
+function patchInstallingProgressLabelsInPlace(st) {
+  if (!st?.installing || !st.targetModelId) return;
+  const pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
+  for (const btn of document.querySelectorAll(`button[data-open-model-setup="${st.targetModelId}"]`)) {
+    btn.textContent = `Installing (${pct}%) — View progress…`;
+  }
+  for (const badge of document.querySelectorAll(`[data-ai-status-pill="${st.targetModelId}"]`)) {
+    badge.textContent = `Installing ${pct}%…`;
+  }
+}
+
+function stopInstallPoll() {
+  if (installPollTimer) {
+    clearInterval(installPollTimer);
+    installPollTimer = null;
+  }
+}
+
+function startInstallPoll() {
+  if (installPollTimer) return;
+  installPollTimer = setInterval(() => {
+    void refreshModelInstallStatus();
+  }, 900);
+}
+
+export async function refreshModelInstallStatus() {
+  try {
+    const res = await fetch("/api/platform/ai/models/status", { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.status) {
+      modelsState.status = data.status;
+      modelsState.loaded = true;
+      updateInstallDialogProgress(data.status);
+      const nextKey = buildStatusStructuralKey(data.status);
+      if (nextKey !== lastRenderedStatusKey) {
+        lastRenderedStatusKey = nextKey;
+        renderMountedPanels();
+        window.dispatchEvent(new CustomEvent("tt-beamer:ai-models-updated", { detail: { status: data.status, hardware: hwState.report } }));
+      } else {
+        patchInstallingProgressLabelsInPlace(data.status);
+      }
+      if (data.status.installing) startInstallPoll();
+      else stopInstallPoll();
+      return data.status;
+    }
+  } catch {}
+  return modelsState.status;
+}
+
+export async function refreshAiHardware({ forceRefresh = false } = {}) {
+  if (hwState.loading) return hwState.report;
+  hwState.loading = true;
+  hwState.error = "";
+  renderMountedPanels();
+  try {
+    const qs = forceRefresh ? "?refresh=1" : "";
+    const [hwRes, stRes] = await Promise.all([
+      fetch(`/api/platform/ai/hardware${qs}`, { cache: "no-store" }).then(r => r.json().catch(() => ({}))),
+      fetch("/api/platform/ai/models/status", { cache: "no-store" }).then(r => r.json().catch(() => ({}))).catch(() => null),
+    ]);
+    if (!hwRes?.hardware) {
+      throw new Error(hwRes?.error || "Hardware probe failed");
+    }
+    hwState.report = hwRes.hardware;
+    hwState.loaded = true;
+    if (stRes?.status) {
+      modelsState.status = stRes.status;
+      modelsState.loaded = true;
+      if (stRes.status.installing) startInstallPoll();
+    }
+
+    const i2vMod = hwRes.hardware.modules?.i2v;
+    if (i2vMod?.compatible) {
+      const curOk = i2vMod.models?.some(m => m.id === prefs.i2vModel && m.compatible);
+      if (!curOk && i2vMod.recommendedModelId) {
+        prefs.i2vModel = i2vMod.recommendedModelId;
+        savePrefs(prefs);
+      }
+    }
+    const inpMod = hwRes.hardware.modules?.inpaint;
+    if (inpMod?.compatible) {
+      const curOk = inpMod.models?.some(m => m.id === prefs.inpaintModel && m.compatible);
+      if (!curOk && inpMod.recommendedModelId) {
+        prefs.inpaintModel = inpMod.recommendedModelId;
+        savePrefs(prefs);
+      }
+    }
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-models-updated", { detail: { status: modelsState.status, hardware: hwState.report } }));
+    return hwState.report;
+  } catch (err) {
+    hwState.error = err?.message || "Could not check graphics card.";
+    return null;
+  } finally {
+    hwState.loading = false;
+    renderMountedPanels();
+  }
+}
+
+function setInstallDialogStep(stepNum) {
+  const stepsEl = document.getElementById("ai-local-install-steps");
+  if (!stepsEl) return;
+  for (const li of stepsEl.querySelectorAll("li[data-install-step]")) {
+    const n = Number(li.dataset.installStep) || 1;
+    li.classList.toggle("is-current", n === stepNum);
+    li.classList.toggle("is-done", n < stepNum);
+  }
+}
+
+function makeChecklistRow({ ok, title, detail }) {
+  const li = document.createElement("li");
+  li.className = `ai-wizard-check${ok ? " is-ok" : " is-warn"}`;
+  const icon = document.createElement("span");
+  icon.className = "ai-wizard-check-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = ok ? "✓" : "✕";
+  const body = document.createElement("div");
+  body.className = "ai-wizard-check-body";
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  body.append(strong);
+  if (detail) {
+    const sm = document.createElement("span");
+    sm.textContent = detail;
+    body.append(sm);
+  }
+  li.append(icon, body);
+  return li;
+}
+
+function updateInstallDialogProgress(st) {
+  const dlg = document.getElementById("ai-local-model-install-dialog");
+  if (!dlg || !dlg.open || !st || !activeDialogModelId) return;
+  if (st.targetModelId !== activeDialogModelId) return;
+  const checklistEl = document.getElementById("ai-local-install-checklist");
+  const modelBoxEl = document.getElementById("ai-local-install-model-box");
+  const progressBox = document.getElementById("ai-local-install-progress-box");
+  const doneBox = document.getElementById("ai-local-install-done");
+  const stageEl = document.getElementById("ai-local-install-stage");
+  const etaEl = document.getElementById("ai-local-install-eta");
+  const detailEl = document.getElementById("ai-local-install-detail");
+  const pctEl = document.getElementById("ai-local-install-pct");
+  const fillEl = document.getElementById("ai-local-install-fill");
+  const errEl = document.getElementById("ai-local-install-error");
+  const confirmBtn = document.getElementById("ai-local-install-confirm");
+  const cancelBtn = document.getElementById("ai-local-install-cancel");
+  const abortBtn = document.getElementById("ai-local-install-abort");
+
+  const pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
+  const installedNow = Boolean(st.models?.[activeDialogModelId]?.installed);
+  const etaLabel = formatEtaBadge(st.etaSec);
+
+  if (st.installing) {
+    setInstallDialogStep(2);
+    if (checklistEl) checklistEl.hidden = true;
+    if (modelBoxEl) modelBoxEl.hidden = true;
+    if (progressBox) progressBox.hidden = false;
+    if (doneBox) doneBox.hidden = true;
+    if (stageEl) stageEl.textContent = st.stage || "Installing…";
+    if (etaEl) { etaEl.textContent = etaLabel; etaEl.hidden = !etaLabel; }
+    if (detailEl) detailEl.textContent = st.detail || "";
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (confirmBtn) { confirmBtn.hidden = false; confirmBtn.disabled = true; confirmBtn.textContent = "Installing…"; }
+    if (cancelBtn) cancelBtn.textContent = "Run in background";
+    if (abortBtn) abortBtn.hidden = false;
+    if (errEl) errEl.hidden = true;
+  } else if (installedNow) {
+    setInstallDialogStep(4);
+    if (activeDialogModuleKey === "i2v" && !prefs.i2vEnabled) {
+      prefs.i2vEnabled = true;
+      savePrefs(prefs);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    } else if (activeDialogModuleKey === "inpaint" && !prefs.inpaintEnabled) {
+      prefs.inpaintEnabled = true;
+      savePrefs(prefs);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    }
+    if (checklistEl) checklistEl.hidden = true;
+    if (modelBoxEl) modelBoxEl.hidden = true;
+    if (progressBox) progressBox.hidden = true;
+    if (etaEl) { etaEl.textContent = ""; etaEl.hidden = true; }
+    if (doneBox) doneBox.hidden = false;
+    if (confirmBtn) confirmBtn.hidden = true;
+    if (abortBtn) abortBtn.hidden = true;
+    if (cancelBtn) cancelBtn.textContent = "Done";
+    if (errEl) errEl.hidden = true;
+  } else if (st.error) {
+    setInstallDialogStep(1);
+    if (checklistEl) checklistEl.hidden = false;
+    if (modelBoxEl) modelBoxEl.hidden = false;
+    if (progressBox) progressBox.hidden = true;
+    if (etaEl) { etaEl.textContent = ""; etaEl.hidden = true; }
+    if (doneBox) doneBox.hidden = true;
+    if (errEl) { errEl.hidden = false; errEl.textContent = st.error; }
+    if (confirmBtn) { confirmBtn.hidden = false; confirmBtn.disabled = false; confirmBtn.textContent = "Try again"; }
+    if (abortBtn) abortBtn.hidden = true;
+    if (cancelBtn) cancelBtn.textContent = "Cancel";
+  }
+}
+
+function populateLocalInstallDialog(modelId) {
+  const found = findModelInfo(modelId);
+  if (!found) return;
+  const { model, moduleKey } = found;
+  activeDialogModelId = model.id;
+  activeDialogModuleKey = moduleKey;
+
+  const rep = hwState.report;
+  const st = modelsState.status;
+  const models = getModelsForModule(moduleKey);
+  const modelInstallMeta = st?.models?.[model.id] || null;
+  const compatible = rep ? model.compatible !== false : true;
+  const isGated = Boolean(modelInstallMeta?.gated || model.hfLicenseUrl);
+  const installedNow = Boolean(modelInstallMeta?.installed);
+  const installingThis = Boolean(st?.installing && st.targetModelId === model.id);
+
+  const titleEl = document.getElementById("ai-local-install-title");
+  const descEl = document.getElementById("ai-local-install-desc");
+  const checklistEl = document.getElementById("ai-local-install-checklist");
+  const modelBoxEl = document.getElementById("ai-local-install-model-box");
+  const modelSel = document.getElementById("ai-local-install-model-select");
+  const tokWrap = document.getElementById("ai-local-install-token-wrap");
+  const tokInput = document.getElementById("ai-local-install-token");
+  const progressBox = document.getElementById("ai-local-install-progress-box");
+  const doneBox = document.getElementById("ai-local-install-done");
+  const fillEl = document.getElementById("ai-local-install-fill");
+  const pctEl = document.getElementById("ai-local-install-pct");
+  const errEl = document.getElementById("ai-local-install-error");
+  const confirmBtn = document.getElementById("ai-local-install-confirm");
+  const cancelBtn = document.getElementById("ai-local-install-cancel");
+  const abortBtn = document.getElementById("ai-local-install-abort");
+
+  const featureName = moduleKey === "i2v" ? "Battlemap Animator" : "Battlemap AI Editor";
+  if (titleEl) titleEl.textContent = `Set Up ${featureName}`;
+  if (descEl) {
+    descEl.textContent = moduleKey === "i2v"
+      ? "Turn static battlemaps into smooth looping videos directly on your PC."
+      : "Mark any area on a battlemap and let AI add or change details automatically.";
+  }
+
+  const recommendedId = rep?.modules?.[moduleKey]?.recommendedModelId || models[0]?.id || null;
+  const isRecommendedChoice = model.id === recommendedId;
+
+  if (checklistEl) {
+    checklistEl.replaceChildren();
+    checklistEl.hidden = installingThis || installedNow;
+    const gpuDetail = rep?.gpuDetected
+      ? `${rep.gpuName} · ${rep.vramTotalGb.toFixed(0)} GB`
+      : (rep ? `Needs at least ${model.minVramGb} GB graphics card` : "Checking…");
+    checklistEl.append(
+      makeChecklistRow({
+        ok: compatible,
+        title: compatible ? "Graphics card ready" : "Graphics card too small",
+        detail: compatible ? gpuDetail : (model.reason || gpuDetail),
+      }),
+      makeChecklistRow({
+        ok: true,
+        title: `${isRecommendedChoice ? "Recommended model" : "Selected model"}: ${model.simpleLabel || model.name.split(" (")[0]}`,
+        detail: `Required disk space: ${model.diskLabel || "~15 GB Disk"} (one-time download · runs offline on this PC)`,
+      }),
+      makeChecklistRow({
+        ok: !isGated,
+        title: isGated ? "Account token needed for this model" : "Fully automatic",
+        detail: isGated ? "Paste your HuggingFace Read token below" : "No account, login, or manual setup needed",
+      }),
+    );
+  }
+
+  if (modelSel) {
+    modelSel.replaceChildren();
+    for (const m of models) {
+      const ok = !rep || m.compatible !== false;
+      const opt = new Option(
+        `${m.name} — ${m.diskLabel || "~15 GB Disk"}${ok ? "" : " (GPU too small)"}`,
+        m.id,
+        m.id === model.id,
+        m.id === model.id,
+      );
+      opt.disabled = !ok;
+      modelSel.add(opt);
+    }
+  }
+  if (modelBoxEl) modelBoxEl.hidden = installingThis || installedNow || !compatible;
+  if (tokWrap) tokWrap.hidden = !isGated || !compatible;
+  const licLink = document.getElementById("ai-local-install-hf-license-link");
+  if (licLink) {
+    const licUrl = model.hfLicenseUrl || (modelInstallMeta?.hfRepoId ? `https://huggingface.co/${modelInstallMeta.hfRepoId}` : "");
+    licLink.hidden = !isGated || !licUrl;
+    if (licUrl) {
+      licLink.href = licUrl;
+      licLink.textContent = `Accept ${model.simpleLabel || "Model"} License ↗`;
+    }
+  }
+  if (tokInput && !isGated) tokInput.value = "";
+  if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+  if (progressBox) progressBox.hidden = !installingThis;
+  if (doneBox) doneBox.hidden = !installedNow || installingThis;
+  if (fillEl && !installingThis) fillEl.style.width = "0%";
+  if (pctEl && !installingThis) pctEl.textContent = "0%";
+  const etaEl = document.getElementById("ai-local-install-eta");
+  if (etaEl && !installingThis) { etaEl.textContent = ""; etaEl.hidden = true; }
+  const detailEl = document.getElementById("ai-local-install-detail");
+  if (detailEl && !installingThis) detailEl.textContent = "";
+  setInstallDialogStep(installingThis ? 2 : (installedNow ? 4 : 1));
+
+  if (confirmBtn) {
+    confirmBtn.hidden = !compatible || installedNow;
+    confirmBtn.disabled = installingThis;
+    confirmBtn.textContent = installingThis ? "Installing…" : "Start automatic setup";
+  }
+  if (abortBtn) abortBtn.hidden = !installingThis;
+  if (cancelBtn) {
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = installingThis ? "Run in background" : (installedNow ? "Done" : (!compatible ? "Close" : "Cancel"));
+  }
+}
+
+function bindInstallDialogOnce() {
+  const dlg = ensureLocalInstallDialogDom();
+  if (!dlg || dlg.dataset.boundLocalInstall) return dlg;
+  dlg.dataset.boundLocalInstall = "1";
+
+  const cancelBtn = document.getElementById("ai-local-install-cancel");
+  const abortBtn = document.getElementById("ai-local-install-abort");
+  const confirmBtn = document.getElementById("ai-local-install-confirm");
+  const modelSel = document.getElementById("ai-local-install-model-select");
+  const errEl = document.getElementById("ai-local-install-error");
+  const progressBox = document.getElementById("ai-local-install-progress-box");
+
+  modelSel?.addEventListener("change", () => {
+    const nextId = modelSel.value;
+    if (!nextId) return;
+    if (activeDialogModuleKey === "i2v") prefs.i2vModel = nextId;
+    else if (activeDialogModuleKey === "inpaint") prefs.inpaintModel = nextId;
+    savePrefs(prefs);
+    populateLocalInstallDialog(nextId);
+    renderMountedPanels();
+  });
+
+  cancelBtn?.addEventListener("click", () => {
+    if (dlg.open) dlg.close();
+  });
+
+  abortBtn?.addEventListener("click", async () => {
+    try {
+      await fetch("/api/platform/ai/models/cancel", { method: "POST" });
+      await refreshModelInstallStatus();
+      if (activeDialogModelId) populateLocalInstallDialog(activeDialogModelId);
+    } catch {}
+  });
+
+  confirmBtn?.addEventListener("click", async () => {
+    if (!activeDialogModelId) return;
+    const hfToken = document.getElementById("ai-local-install-token")?.value?.trim() || "";
+    if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+    if (progressBox) progressBox.hidden = false;
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "Starting…"; }
+    setInstallDialogStep(2);
+    try {
+      const res = await fetch("/api/platform/ai/models/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelId: activeDialogModelId, ...(hfToken ? { hfToken } : {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Setup failed (${res.status})`);
+      }
+      modelsState.status = data.status;
+      updateInstallDialogProgress(data.status);
+      startInstallPoll();
+      renderMountedPanels();
+    } catch (err) {
+      setInstallDialogStep(1);
+      if (progressBox) progressBox.hidden = true;
+      if (errEl) { errEl.hidden = false; errEl.textContent = err?.message || "Could not start setup."; }
+      if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = "Try again"; }
+    }
+  });
+  return dlg;
+}
+
+export function openLocalModelInstallDialog(modelIdOrModule) {
+  const dlg = bindInstallDialogOnce();
+  if (!dlg) return;
+  const resolvedId = (modelIdOrModule === "i2v" || modelIdOrModule === "inpaint")
+    ? resolveBestModelIdForModule(modelIdOrModule)
+    : modelIdOrModule;
+  if (!findModelInfo(resolvedId)) return;
+
+  populateLocalInstallDialog(resolvedId);
+
+  if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
+  else dlg.setAttribute("open", "");
+
+  const st = modelsState.status;
+  if (st?.installing && st.targetModelId === resolvedId) {
+    updateInstallDialogProgress(st);
+    startInstallPoll();
+  }
+}
+
+function formatModelDiskBadge(model) {
+  const raw = String(model?.diskLabel || "").trim();
+  if (raw) return /disk/i.test(raw) ? raw : `${raw} Disk`;
+  if (Number.isFinite(Number(model?.diskGb)) && Number(model?.diskGb) > 0) {
+    return `~${Math.round(Number(model.diskGb))} GB Disk`;
+  }
+  return "";
+}
+
+function makeModelCard(model, { selectedId, onSelect, onInstall, onRemove }) {
+  const hwKnown = Boolean(hwState.report);
+  const compatible = hwKnown ? model.compatible !== false : true;
+  const st = modelsState.status;
+  const instMeta = st?.models?.[model.id] || null;
+  const installed = Boolean(instMeta?.installed);
+  const installingThis = Boolean(st?.installing && st?.targetModelId === model.id);
+  const installingOther = Boolean(st?.installing && st?.targetModelId && st.targetModelId !== model.id);
+  const isGated = Boolean(instMeta?.gated || model.hfLicenseUrl);
+  const isSel = compatible && selectedId === model.id;
+
+  const card = document.createElement("div");
+  card.setAttribute("role", "group");
+  card.dataset.aiModelId = model.id;
+  card.dataset.aiInstalled = installed ? "true" : "false";
+  card.className = `ai-model-card${isSel ? " is-selected" : ""}${installed ? " is-installed" : ""}${!compatible ? " is-hw-incompatible" : ""}`;
+  if (compatible) card.tabIndex = 0;
+  if (!compatible && model.reason) card.title = model.reason;
+
+  const head = document.createElement("div");
+  head.className = "ai-model-head";
+
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "ai-model-title-wrap";
+  const title = document.createElement("strong");
+  title.textContent = model.name;
+  titleWrap.append(title);
+  if (isSel) {
+    const selTag = document.createElement("span");
+    selTag.className = "ai-model-badge is-selected-pill";
+    selTag.textContent = "Selected";
+    titleWrap.append(selTag);
+  }
+
+  const statusPill = document.createElement("span");
+  statusPill.dataset.aiStatusPill = model.id;
+  if (!compatible) {
+    statusPill.className = "ai-model-badge is-warn";
+    statusPill.textContent = "GPU too small";
+  } else if (installingThis) {
+    statusPill.className = "ai-model-badge is-installing";
+    statusPill.textContent = `Installing ${st?.progress || 0}%…`;
+  } else if (installed) {
+    statusPill.className = "ai-model-badge is-ok";
+    statusPill.textContent = "Installed";
+  } else {
+    statusPill.className = "ai-model-badge is-not-installed";
+    statusPill.textContent = "Not installed";
+  }
+  head.append(titleWrap, statusPill);
+
+  const specs = document.createElement("div");
+  specs.className = "ai-model-specs";
+  const diskText = formatModelDiskBadge(model);
+  if (diskText) {
+    const diskBadge = document.createElement("span");
+    diskBadge.className = "ai-model-badge is-disk";
+    diskBadge.dataset.aiDiskSpec = model.id;
+    diskBadge.textContent = diskText;
+    diskBadge.title = "Required free disk space for model weights";
+    specs.append(diskBadge);
+  }
+  if (model.vramLabel) {
+    const vramBadge = document.createElement("span");
+    vramBadge.className = "ai-model-badge";
+    vramBadge.textContent = model.vramLabel;
+    specs.append(vramBadge);
+  }
+  const acctBadge = document.createElement("span");
+  acctBadge.className = "ai-model-badge";
+  acctBadge.textContent = isGated ? "Free HF Token" : "No account needed";
+  specs.append(acctBadge);
+  if (model.loopSupport) {
+    const loopBadge = document.createElement("span");
+    loopBadge.className = "ai-model-badge";
+    loopBadge.textContent = model.loopSupport;
+    specs.append(loopBadge);
+  }
+
+  const desc = document.createElement("p");
+  desc.className = "ai-model-desc";
+  desc.textContent = model.summary;
+
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "ai-model-card-actions";
+
+  if (!compatible) {
+    const blockedBtn = document.createElement("button");
+    blockedBtn.type = "button";
+    blockedBtn.className = "rd-btn rd-btn-ghost ai-card-action-btn";
+    blockedBtn.disabled = true;
+    blockedBtn.textContent = "GPU too small";
+    if (model.reason) blockedBtn.title = model.reason;
+    actionsRow.append(blockedBtn);
+  } else if (installingThis) {
+    const progBtn = document.createElement("button");
+    progBtn.type = "button";
+    progBtn.className = "rd-btn rd-btn-primary ai-card-action-btn";
+    progBtn.dataset.openModelSetup = model.id;
+    progBtn.textContent = `Installing (${st?.progress || 0}%) — View progress…`;
+    progBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onInstall(model.id);
+    });
+    actionsRow.append(progBtn);
+  } else if (!installed) {
+    const installBtn = document.createElement("button");
+    installBtn.type = "button";
+    installBtn.className = "rd-btn rd-btn-primary ai-card-action-btn";
+    installBtn.dataset.openModelSetup = model.id;
+    installBtn.dataset.installModelId = model.id;
+    installBtn.disabled = installingOther;
+    installBtn.textContent = "Install model…";
+    if (installingOther) {
+      installBtn.title = "Another AI model installation is currently running.";
+    } else {
+      installBtn.title = `Open guided setup wizard for ${model.simpleLabel || model.name} (${diskText || "local download"})`;
+    }
+    installBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (installingOther) return;
+      onSelect(model.id);
+      onInstall(model.id);
+    });
+    actionsRow.append(installBtn);
+  } else {
+    if (!isSel) {
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "rd-btn rd-btn-primary ai-card-action-btn";
+      useBtn.dataset.useModelId = model.id;
+      useBtn.textContent = "Use model";
+      useBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onSelect(model.id);
+      });
+      actionsRow.append(useBtn);
+    } else {
+      const activeNote = document.createElement("span");
+      activeNote.className = "ai-card-active-note";
+      activeNote.textContent = "Active model";
+      actionsRow.append(activeNote);
+    }
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "rd-btn rd-btn-ghost is-danger ai-card-action-btn";
+    rmBtn.dataset.removeModelId = model.id;
+    rmBtn.textContent = "Remove";
+    rmBtn.title = `Delete downloaded files for ${model.simpleLabel || model.name}`;
+    rmBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      rmBtn.disabled = true;
+      rmBtn.textContent = "Removing…";
+      await onRemove(model.id);
+    });
+    actionsRow.append(rmBtn);
+  }
+
+  card.append(head, specs, desc);
+  if (!compatible && model.reason) {
+    const hwNote = document.createElement("p");
+    hwNote.className = "ai-model-hw-note";
+    hwNote.textContent = model.reason;
+    card.append(hwNote);
+  }
+  card.append(actionsRow);
+
+  card.addEventListener("click", () => {
+    if (!compatible) return;
+    onSelect(model.id);
+  });
+  card.addEventListener("keydown", (e) => {
+    if (!compatible) return;
+    if (e.target !== card) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect(model.id);
+    }
+  });
+  return card;
+}
+
+function renderStudioModulePanel(modKey) {
+  const host = mountedPanels[modKey] || document.getElementById(`ai-module-panel-${modKey}`);
+  if (!host || !host.isConnected) return;
+  const isI2v = modKey === "i2v";
+  const existingDrawer = document.getElementById(isI2v ? "ai-i2v-prompt-drawer" : "ai-inpaint-prompt-drawer");
+  const keepPromptDrawerOpen = Boolean(existingDrawer?.open);
+
+  host.replaceChildren();
+
+  const rep = hwState.report;
+  const modHw = rep?.modules?.[modKey] || null;
+  const models = getModelsForModule(modKey);
+  const hwBlocked = Boolean(rep && modHw && !modHw.compatible);
+
+  const selectedId = isI2v ? prefs.i2vModel : prefs.inpaintModel;
+  const selModel = models.find(m => m.id === selectedId) || models[0];
+  const st = modelsState.status;
+  const installedCount = models.filter(m => Boolean(st?.models?.[m.id]?.installed)).length;
+  const selInstalled = Boolean(st?.models?.[selModel.id]?.installed);
+  const installingMod = Boolean(st?.installing && models.some(m => m.id === st.targetModelId));
+
+  const intro = document.createElement("p");
+  intro.className = "ai-page-intro";
+  intro.textContent = isI2v
+    ? "Turn static battlemaps into smooth looping videos directly on your PC. Nothing is downloaded until you install a model below."
+    : "Mark any area on a battlemap with a rectangle or brush and describe what to add or change. Everything runs locally on your PC.";
+
+  const banner = document.createElement("div");
+  banner.id = `ai-hw-banner-${modKey}`;
+  banner.className = "ai-hw-banner";
+  const infoCol = document.createElement("div");
+  infoCol.className = "ai-hw-info";
+  if (hwState.loading && !rep) {
+    banner.classList.add("is-checking");
+    infoCol.innerHTML = "<strong>Checking your graphics card…</strong>";
+  } else if (rep) {
+    banner.classList.add(hwBlocked ? "is-insufficient" : "is-ready");
+    const t = document.createElement("strong");
+    t.textContent = hwBlocked
+      ? "Graphics card too small for this feature"
+      : `Ready on ${rep.gpuName} (${rep.vramTotalGb.toFixed(0)} GB VRAM)`;
+    const s = document.createElement("span");
+    const isRecSel = selModel.id === (modHw?.recommendedModelId || models[0]?.id);
+    s.textContent = hwBlocked
+      ? (modHw?.reason || "Hardware requirements not met.")
+      : `${isRecSel ? "Recommended model" : "Selected model"}: ${selModel.simpleLabel || selModel.name.split(" (")[0]} (${formatModelDiskBadge(selModel) || "~15 GB Disk"})`;
+    infoCol.append(t, s);
+  } else {
+    banner.classList.add("is-insufficient");
+    infoCol.innerHTML = `<strong>Could not check graphics card</strong><span>${hwState.error || ""}</span>`;
+  }
+  const recheckBtn = document.createElement("button");
+  recheckBtn.type = "button";
+  recheckBtn.className = "rd-btn rd-btn-ghost ai-hw-recheck-btn";
+  recheckBtn.textContent = hwState.loading ? "Checking…" : "Re-check";
+  recheckBtn.disabled = hwState.loading;
+  recheckBtn.addEventListener("click", () => void refreshAiHardware({ forceRefresh: true }));
+  banner.append(infoCol, recheckBtn);
+
+  const card = document.createElement("section");
+  card.className = "ai-studio-card ai-simple-hero";
+
+  const headRow = document.createElement("div");
+  headRow.className = "ai-simple-hero-head";
+  const h2 = document.createElement("h2");
+  h2.textContent = isI2v ? "Battlemap Video Animator" : "Battlemap AI Editor";
+
+  const headRight = document.createElement("div");
+  headRight.className = "ai-simple-hero-head-actions";
+  const statusPill = document.createElement("span");
+  statusPill.className = `ai-model-badge${hwBlocked ? " is-warn" : (installingMod ? " is-installing" : (installedCount > 0 ? " is-ok" : " is-not-installed"))}`;
+  if (hwBlocked) {
+    statusPill.textContent = "Unavailable";
+  } else if (installingMod) {
+    statusPill.dataset.aiStatusPill = st.targetModelId;
+    statusPill.textContent = `Installing ${st.progress || 0}%…`;
+  } else if (installedCount > 0) {
+    statusPill.textContent = `${installedCount} of ${models.length} installed`;
+  } else {
+    statusPill.textContent = "No model installed";
+  }
+  headRight.append(statusPill);
+
+  if (!isI2v) {
+    const openEditorBtn = document.createElement("button");
+    openEditorBtn.id = "ai-open-battlemap-editor-btn";
+    openEditorBtn.type = "button";
+    openEditorBtn.className = "rd-btn rd-btn-ghost ai-card-action-btn";
+    openEditorBtn.textContent = "Open Battlemap Editor →";
+    openEditorBtn.addEventListener("click", () => {
+      window.TT_BEAMER_BATTLEMAP_EDITOR?.openActiveOrLibrary?.();
+    });
+    headRight.append(openEditorBtn);
+  }
+  headRow.append(h2, headRight);
+
+  const optInRow = document.createElement("label");
+  optInRow.className = `ai-optin-row${hwBlocked ? " is-hw-incompatible" : ""}`;
+  if (hwBlocked) optInRow.title = modHw?.reason || "Hardware requirements not met.";
+  const chk = document.createElement("input");
+  chk.id = isI2v ? "ai-i2v-enable-toggle" : "ai-inpaint-enable-toggle";
+  chk.type = "checkbox";
+  chk.disabled = hwBlocked;
+  chk.checked = !hwBlocked && Boolean(isI2v ? prefs.i2vEnabled : prefs.inpaintEnabled);
+  chk.addEventListener("change", () => {
+    if (hwBlocked) return;
+    if (isI2v) prefs.i2vEnabled = chk.checked;
+    else prefs.inpaintEnabled = chk.checked;
+    savePrefs(prefs);
+    renderStudioModulePanel(modKey);
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    if (chk.checked && !selInstalled && installedCount === 0) {
+      openLocalModelInstallDialog(selModel.id);
+    }
+  });
+  const optText = document.createElement("span");
+  optText.innerHTML = hwBlocked
+    ? `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small class="ai-hw-warn-text">${modHw?.reason || "Graphics card too small."}</small>`
+    : (installedCount > 0
+      ? `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small>${installedCount} local model${installedCount === 1 ? "" : "s"} installed and ready on this PC</small>`
+      : `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small>Install any model below to start using this feature locally</small>`);
+  optInRow.append(chk, optText);
+
+  const modelSection = document.createElement("div");
+  modelSection.id = `ai-${modKey}-models-section`;
+  modelSection.className = "ai-models-section";
+  const modelHead = document.createElement("div");
+  modelHead.className = "ai-models-section-head";
+  const modelTitle = document.createElement("span");
+  modelTitle.className = "ai-models-section-label";
+  modelTitle.textContent = "AI Models";
+  const modelHint = document.createElement("span");
+  modelHint.className = "ai-models-section-hint";
+  modelHint.textContent = "Required disk space & install status per model";
+  modelHead.append(modelTitle, modelHint);
+
+  const modelList = document.createElement("div");
+  modelList.className = "ai-model-list";
+  const selectModel = (id) => {
+    if (isI2v) prefs.i2vModel = id;
+    else prefs.inpaintModel = id;
+    savePrefs(prefs);
+    renderStudioModulePanel(modKey);
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  };
+  const removeModel = async (id) => {
+    await fetch("/api/platform/ai/models", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ modelId: id }),
+    });
+    await refreshModelInstallStatus();
+  };
+  for (const m of models) {
+    modelList.append(makeModelCard(m, {
+      selectedId,
+      onSelect: selectModel,
+      onInstall: (id) => openLocalModelInstallDialog(id),
+      onRemove: removeModel,
+    }));
+  }
+  modelSection.append(modelHead, modelList);
+
+  const quantOpts = buildFallbackQuantOptions(selModel, rep);
+  const currentQuantId = isI2v ? (prefs.i2vQuantization || "auto") : (prefs.inpaintQuantization || "auto");
+  const activeQuant = quantOpts.find(o => o.id === currentQuantId) || quantOpts[0];
+  const recQuantId = selModel?.recommendedQuantization || activeQuant?.resolvedId || "nf4";
+  const recQuantObj = quantOpts.find(o => o.id === recQuantId) || quantOpts[1] || quantOpts[0];
+
+  const perfBox = document.createElement("div");
+  perfBox.className = "ai-perf-settings-box";
+
+  const perfTitle = document.createElement("div");
+  perfTitle.className = "ai-perf-settings-head";
+  perfTitle.textContent = `Runtime settings · ${selModel.simpleLabel || selModel.name.split(" (")[0]}`;
+  perfBox.append(perfTitle);
+
+  const quantField = document.createElement("label");
+  quantField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
+  const quantLbl = document.createElement("span");
+  quantLbl.textContent = "Quantization (VRAM & Speed)";
+  const quantSel = document.createElement("select");
+  quantSel.id = isI2v ? "ai-i2v-quantization" : "ai-inpaint-quantization";
+  quantSel.disabled = hwBlocked;
+  const vramShort = rep?.gpuDetected ? `${rep.vramTotalGb.toFixed(0)} GB` : "";
+  for (const opt of quantOpts) {
+    let text = opt.id === "auto"
+      ? `${opt.label} — Recommended`
+      : `${opt.label} · ~${opt.vramGb} GB VRAM`;
+    if (opt.id !== "auto" && opt.exceedsVram && vramShort) {
+      text += ` (Exceeds ${vramShort} VRAM)`;
+    } else if (opt.id !== "auto" && opt.recommended) {
+      text += " (Best fit)";
+    }
+    const oEl = new Option(text, opt.id, opt.id === currentQuantId, opt.id === currentQuantId);
+    if (opt.exceedsVram) oEl.dataset.exceedsVram = "true";
+    quantSel.add(oEl);
+  }
+  quantSel.addEventListener("change", () => {
+    const val = quantSel.value;
+    if (isI2v) prefs.i2vQuantization = val;
+    else prefs.inpaintQuantization = val;
+    savePrefs(prefs);
+    renderStudioModulePanel(modKey);
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  });
+  quantField.append(quantLbl, quantSel);
+  perfBox.append(quantField);
+
+  const vramNotice = document.createElement("div");
+  vramNotice.id = isI2v ? "ai-i2v-quant-vram-notice" : "ai-inpaint-quant-vram-notice";
+  if (rep?.gpuDetected && activeQuant) {
+    if (activeQuant.exceedsVram) {
+      vramNotice.className = `ai-vram-warning-box${activeQuant.severeOverflow ? " is-severe" : ""}`;
+      vramNotice.dataset.vramWarning = "true";
+      const wBody = document.createElement("div");
+      wBody.className = "ai-vram-warning-copy";
+      const wTitle = document.createElement("strong");
+      wTitle.textContent = `Warning: Exceeds measured VRAM (${rep.vramTotalGb.toFixed(1)} GB on ${rep.gpuName})`;
+      const wText = document.createElement("span");
+      wText.textContent = activeQuant.warning || `Needs ~${activeQuant.vramGb} GB VRAM.`;
+      wBody.append(wTitle, wText);
+      vramNotice.append(wBody);
+      if (activeQuant.id !== "auto" && recQuantObj && !recQuantObj.exceedsVram) {
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "rd-btn rd-btn-ghost bm-mini-btn ai-vram-fix-btn";
+        fixBtn.textContent = `Use ${recQuantObj.shortLabel}`;
+        fixBtn.addEventListener("click", () => {
+          if (isI2v) prefs.i2vQuantization = "auto";
+          else prefs.inpaintQuantization = "auto";
+          savePrefs(prefs);
+          renderStudioModulePanel(modKey);
+          window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+        });
+        vramNotice.append(fixBtn);
+      }
+    } else {
+      vramNotice.className = "ai-vram-fit-note";
+      vramNotice.dataset.vramWarning = "false";
+      vramNotice.textContent = `Fits inside your ${rep.vramTotalGb.toFixed(0)} GB GPU (~${activeQuant.vramGb} GB VRAM) — full GPU speed without RAM swap.`;
+    }
+  } else {
+    vramNotice.hidden = true;
+  }
+  perfBox.append(vramNotice);
+
+  if (!isI2v) {
+    const speedField = document.createElement("label");
+    speedField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
+    const speedLbl = document.createElement("span");
+    speedLbl.textContent = "Detail & Speed Preset";
+    const speedSel = document.createElement("select");
+    speedSel.id = "ai-inpaint-speed-mode";
+    speedSel.disabled = hwBlocked;
+    for (const sm of INPAINT_SPEED_MODES) {
+      speedSel.add(new Option(sm.label, sm.id, sm.id === prefs.inpaintSpeedMode, sm.id === prefs.inpaintSpeedMode));
+    }
+    speedSel.addEventListener("change", () => {
+      prefs.inpaintSpeedMode = speedSel.value;
+      savePrefs(prefs);
+      renderStudioModulePanel(modKey);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    });
+    speedField.append(speedLbl, speedSel);
+    perfBox.append(speedField);
+
+    const activeSpeed = INPAINT_SPEED_MODES.find(s => s.id === prefs.inpaintSpeedMode) || INPAINT_SPEED_MODES[0];
+    const speedHint = document.createElement("div");
+    speedHint.className = "ai-speed-hint";
+    speedHint.textContent = activeSpeed.desc;
+    perfBox.append(speedHint);
+  }
+
+  if (isI2v) {
+    const stratField = document.createElement("label");
+    stratField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
+    const stratLbl = document.createElement("span");
+    stratLbl.textContent = "Loop mode";
+    const stratSel = document.createElement("select");
+    stratSel.id = "ai-i2v-loop-strategy";
+    stratSel.disabled = hwBlocked;
+    for (const s of LOOP_STRATEGIES) {
+      stratSel.add(new Option(s.label, s.id, s.id === prefs.i2vLoopStrategy, s.id === prefs.i2vLoopStrategy));
+    }
+    stratSel.addEventListener("change", () => {
+      prefs.i2vLoopStrategy = stratSel.value;
+      savePrefs(prefs);
+    });
+    stratField.append(stratLbl, stratSel);
+    perfBox.append(stratField);
+  }
+
+  const promptDrawer = document.createElement("details");
+  promptDrawer.id = isI2v ? "ai-i2v-prompt-drawer" : "ai-inpaint-prompt-drawer";
+  promptDrawer.className = "ai-prompt-settings-drawer";
+  promptDrawer.open = keepPromptDrawerOpen;
+  const drawerFields = isI2v
+    ? [
+      { key: "i2vSystemPrompt", id: "ai-i2v-system-prompt", label: "System prompt template", hint: "Use {prompt} where your motion description is inserted.", rows: 3 },
+      { key: "i2vNegativePrompt", id: "ai-i2v-negative-prompt", label: "Negative prompt", hint: "Elements the video model should avoid generating.", rows: 3 },
+    ]
+    : [
+      { key: "inpaintSystemPrompt", id: "ai-inpaint-system-prompt", label: "Inpaint system prompt", hint: "Use {prompt} for your edit text and {tint} for the mask guide color.", rows: 4 },
+      { key: "inpaintNegativePrompt", id: "ai-inpaint-negative-prompt", label: "Inpaint negative prompt", hint: "Applied by models with negative CFG (e.g. Qwen High Detail).", rows: 2 },
+      { key: "generateSystemPrompt", id: "ai-generate-system-prompt", label: "Create-from-prompt system prompt", hint: "Use {prompt} where your battlemap description is inserted.", rows: 3 },
+      { key: "generateNegativePrompt", id: "ai-generate-negative-prompt", label: "Create-from-prompt negative prompt", hint: "Applied by models with negative CFG.", rows: 2 },
+    ];
+  const hasAnyCustomPrompt = () => drawerFields.some(f => Boolean(String(prefs[f.key] || "").trim()));
+
+  const summary = document.createElement("summary");
+  summary.className = "ai-prompt-drawer-summary";
+  const sumTitle = document.createElement("span");
+  sumTitle.textContent = "System & Negative Prompts (Optional)";
+  const customBadge = document.createElement("span");
+  customBadge.className = "ai-model-badge is-selected-pill";
+  customBadge.textContent = "Customized";
+  customBadge.hidden = !hasAnyCustomPrompt();
+  summary.append(sumTitle, customBadge);
+
+  const drawerBody = document.createElement("div");
+  drawerBody.className = "ai-prompt-drawer-body";
+  const fieldInputs = [];
+  for (const f of drawerFields) {
+    const fld = document.createElement("label");
+    fld.className = "ai-studio-field";
+    const lbl = document.createElement("span");
+    lbl.textContent = f.label;
+    const ta = document.createElement("textarea");
+    ta.id = f.id;
+    ta.className = "ai-prompt-textarea";
+    ta.rows = f.rows;
+    ta.value = String(prefs[f.key] || "").trim() || DEFAULT_AI_PROMPTS[f.key] || "";
+    ta.placeholder = DEFAULT_AI_PROMPTS[f.key] || "";
+    const commitField = () => {
+      const val = ta.value.trim();
+      prefs[f.key] = (val && val !== DEFAULT_AI_PROMPTS[f.key]) ? val : "";
+      savePrefs(prefs);
+      customBadge.hidden = !hasAnyCustomPrompt();
+    };
+    ta.addEventListener("input", commitField);
+    ta.addEventListener("change", () => {
+      commitField();
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    });
+    const hint = document.createElement("small");
+    hint.className = "ai-speed-hint";
+    hint.textContent = f.hint;
+    fld.append(lbl, ta, hint);
+    drawerBody.append(fld);
+    fieldInputs.push({ f, ta });
+  }
+
+  const resetRow = document.createElement("div");
+  resetRow.className = "ai-prompt-drawer-actions";
+  const resetBtn = document.createElement("button");
+  resetBtn.id = isI2v ? "ai-i2v-prompts-reset" : "ai-inpaint-prompts-reset";
+  resetBtn.type = "button";
+  resetBtn.className = "rd-btn rd-btn-ghost ai-card-action-btn";
+  resetBtn.textContent = "Reset to defaults";
+  resetBtn.addEventListener("click", () => {
+    for (const { f, ta } of fieldInputs) {
+      prefs[f.key] = "";
+      ta.value = DEFAULT_AI_PROMPTS[f.key] || "";
+    }
+    savePrefs(prefs);
+    customBadge.hidden = true;
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  });
+  resetRow.append(resetBtn);
+  drawerBody.append(resetRow);
+
+  promptDrawer.append(summary, drawerBody);
+  perfBox.append(promptDrawer);
+
+  card.append(headRow, optInRow, modelSection, perfBox);
+  host.append(intro, banner, card);
+}
+
+function renderMountedPanels() {
+  renderStudioModulePanel("i2v");
+  renderStudioModulePanel("inpaint");
+}
+
+export function mountBattlemapAiModule(modKey, panelEl) {
+  mountedPanels[modKey] = panelEl;
+  bindInstallDialogOnce();
+  if (!hwState.loaded && !hwState.loading) {
+    void refreshAiHardware({ forceRefresh: false });
+  } else {
+    renderStudioModulePanel(modKey);
+  }
+  return () => {
+    if (mountedPanels[modKey] === panelEl) mountedPanels[modKey] = null;
+  };
+}
+
+export function getI2vCapabilitySummary() {
+  const hw = hwState.report || null;
+  const st = modelsState.status || null;
+  const modHw = hw?.modules?.i2v || null;
+  const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
+  const hwReason = modHw?.reason || "Hardware requirements not met.";
+  const allModels = getModelsForModule("i2v");
+  const installedMap = st?.models || {};
+  const installedModels = allModels.filter(m => Boolean(installedMap[m.id]?.installed));
+  const enabled = Boolean(prefs.i2vEnabled);
+  const aiReady = enabled && !hwBlocked && installedModels.length > 0;
+  const i2vIds = allModels.map(m => m.id);
+  const installing = Boolean(st?.installing && i2vIds.includes(st?.targetModelId));
+  const installPct = Number(st?.progress) || 0;
+  let disabledReason = "";
+  if (!enabled) {
+    disabledReason = "Battlemap Video Animator is disabled — enable it under Settings → AI.";
+  } else if (hwBlocked) {
+    disabledReason = hwReason;
+  } else if (installing) {
+    disabledReason = `Video AI model setup is currently running (${installPct}%).`;
+  } else if (!installedModels.length) {
+    disabledReason = "No local Video AI model installed yet — open Settings → AI → Battlemap Animator (Video) to install one.";
+  }
+  return { enabled, hwLoaded: Boolean(hw), hwBlocked, hwReason, installedModels, allModels, aiReady, installing, installPct, disabledReason };
+}
+
+export function getInpaintCapabilitySummary() {
+  const hw = hwState.report || null;
+  const st = modelsState.status || null;
+  const modHw = hw?.modules?.inpaint || null;
+  const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
+  const hwReason = modHw?.reason || "Hardware requirements not met.";
+  const allModels = getModelsForModule("inpaint");
+  const installedMap = st?.models || {};
+  const installedModels = allModels.filter(m => Boolean(installedMap[m.id]?.installed));
+  const aiReady = !hwBlocked && installedModels.length > 0;
+  const inpaintIds = allModels.map(m => m.id);
+  const installing = Boolean(st?.installing && inpaintIds.includes(st?.targetModelId));
+  const installPct = Number(st?.progress) || 0;
+  let disabledReason = "";
+  if (hwBlocked) {
+    disabledReason = hwReason;
+  } else if (installing) {
+    disabledReason = `AI model setup is currently running (${installPct}%).`;
+  } else if (!aiReady) {
+    disabledReason = "AI Battlemap features are not set up yet — open Settings → AI to install a local model.";
+  }
+  return { hwLoaded: Boolean(hw), hwBlocked, hwReason, installedModels, allModels, aiReady, installing, installPct, disabledReason };
+}
+
+export function getQuantizationInfo(modKey = "inpaint", modelId = null) {
+  const isI2v = modKey === "i2v";
+  const models = getModelsForModule(modKey);
+  const id = modelId || (isI2v ? prefs.i2vModel : prefs.inpaintModel);
+  const model = models.find(m => m.id === id) || models[0];
+  const opts = buildFallbackQuantOptions(model, hwState.report);
+  const selectedId = isI2v ? (prefs.i2vQuantization || "auto") : (prefs.inpaintQuantization || "auto");
+  const selected = opts.find(o => o.id === selectedId) || opts[0];
+  return {
+    modelId: model?.id || id,
+    quantization: selectedId,
+    resolvedQuantization: selected?.resolvedId || selectedId,
+    option: selected,
+    options: opts,
+    speedMode: prefs.inpaintSpeedMode || "fast",
+  };
+}
+
+export function getPromptTemplates() {
+  const keys = Object.keys(DEFAULT_AI_PROMPTS);
+  const active = {};
+  const custom = {};
+  for (const k of keys) {
+    const val = String(prefs[k] || "").trim();
+    custom[k] = val;
+    active[k] = val || DEFAULT_AI_PROMPTS[k];
+  }
+  return { defaults: { ...DEFAULT_AI_PROMPTS }, custom, active };
+}
+
+export function setPref(key, value, { silent = false } = {}) {
+  if (!(key in prefs)) return;
+  prefs[key] = value;
+  savePrefs(prefs);
+  renderMountedPanels();
+  if (!silent) {
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  }
+}
+
+if (typeof window !== "undefined") {
+  const boot = () => {
+    bindInstallDialogOnce();
+    window.TT_BEAMER_AI_STUDIO_SETTINGS?.extendApi?.({
+      refreshAiHardware,
+      refreshModelInstallStatus,
+      openLocalModelInstallDialog,
+      getI2vCapabilitySummary,
+      getInpaintCapabilitySummary,
+      formatEtaBadge,
+      getHardwareReport: () => hwState.report,
+      getModelsStatus: () => modelsState.status,
+      getPrefs: () => ({ ...prefs }),
+      getPromptTemplates,
+      setPref,
+      getQuantizationInfo,
+    });
+    window.addEventListener("ttb:ai-settings-opened", () => {
+      if (!hwState.loaded && !hwState.loading) void refreshAiHardware({ forceRefresh: false });
+    });
+    void refreshAiHardware({ forceRefresh: false });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+}

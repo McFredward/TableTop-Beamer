@@ -8,9 +8,8 @@ import {
 } from "../app/lib/domain/platform-board.js";
 import { HUD_PRESETS } from "../app/lib/domain/platform-hud.js";
 import { DEFAULT_STAMP_TEMPLATES, CLIENT_ROLES } from "../app/lib/domain/spontaneous-tools.js";
-import path from "node:path";
 import { detectAiHardware } from "./ai-hardware.mjs";
-import { createAiLocalModelsManager } from "./ai-local-models.mjs";
+import { createAiProviderRouteHandler } from "./ai-provider-routes.mjs";
 
 export function createPlatformRouteHandler({
   platformService,
@@ -39,17 +38,20 @@ export function createPlatformRouteHandler({
   broadcastScanPattern = null,
   detectBaseObjects = null,
   getBaseModelStatus = null,
-  aiLocalModels: sharedAiLocalModels = null,
+  aiProviders = null,
+  credentialsStore = null,
   parseJsonBody,
   sendJson,
 }) {
-  const aiModelsRoot = process.env.TT_BEAMER_AI_MODELS_DIR
-    ? path.resolve(process.env.TT_BEAMER_AI_MODELS_DIR)
-    : path.resolve(process.cwd(), "config", "ai-models");
-  const aiLocalModels = sharedAiLocalModels || createAiLocalModelsManager({
-    rootDir: process.cwd(),
-    modelsRootDir: aiModelsRoot,
-  });
+  const handleAiProviderRoute = aiProviders && credentialsStore
+    ? createAiProviderRouteHandler({
+      providers: aiProviders,
+      credentialsStore,
+      routePrefix: "/api/platform/ai/providers",
+      parseJsonBody,
+      sendJson,
+    })
+    : null;
   function requireSameOrigin(req, res) {
     const origin = req.headers.origin;
     if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) {
@@ -737,50 +739,17 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // /api/platform/ai/providers* — shared loopback-only AI provider setup & credentials
+      if (handleAiProviderRoute && (routePath === "/api/platform/ai/providers" || routePath.startsWith("/api/platform/ai/providers/"))) {
+        const handled = await handleAiProviderRoute(req, res, routePath, searchParams);
+        if (handled) return true;
+      }
+
       // GET /api/platform/ai/hardware — probe server GPU & VRAM across NVIDIA/AMD/Intel/Apple for local AI model gating
       if (routePath === "/api/platform/ai/hardware" && req.method === "GET") {
         const forceRefresh = searchParams.get("refresh") === "1" || searchParams.get("refresh") === "true";
         const hardware = await detectAiHardware({ forceRefresh });
         sendJson(res, 200, { ok: true, hardware });
-        return true;
-      }
-
-      // GET /api/platform/ai/models/status — live install status & progress for local Battlemap AI models
-      if (routePath === "/api/platform/ai/models/status" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, status: aiLocalModels.getStatus() });
-        return true;
-      }
-
-      // POST /api/platform/ai/models/install — trigger on-demand install + weight download with progress tracking
-      if (routePath === "/api/platform/ai/models/install" && req.method === "POST") {
-        if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req);
-        const result = await aiLocalModels.startInstall(body.modelId, { hfToken: body.hfToken || "" });
-        if (!result.ok) {
-          sendJson(res, result.statusCode || 400, { ok: false, error: result.error });
-          return true;
-        }
-        sendJson(res, 200, result);
-        return true;
-      }
-
-      // POST /api/platform/ai/models/cancel — cancel an active local model download/installation
-      if (routePath === "/api/platform/ai/models/cancel" && req.method === "POST") {
-        if (!requireSameOrigin(req, res)) return true;
-        sendJson(res, 200, aiLocalModels.cancelInstall());
-        return true;
-      }
-
-      // DELETE /api/platform/ai/models — remove locally downloaded model weights to free disk space
-      if (routePath === "/api/platform/ai/models" && req.method === "DELETE") {
-        if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req);
-        const result = aiLocalModels.removeModel(body.modelId || searchParams.get("modelId") || "");
-        if (!result.ok) {
-          sendJson(res, result.statusCode || 400, { ok: false, error: result.error });
-          return true;
-        }
-        sendJson(res, 200, result);
         return true;
       }
 
@@ -1065,6 +1034,5 @@ export function createPlatformRouteHandler({
       return true;
     }
   }
-  handlePlatformRoute.isAiModelInstalling = () => Boolean(aiLocalModels.isBusy?.() ?? aiLocalModels.getStatus()?.installing);
   return handlePlatformRoute;
 }

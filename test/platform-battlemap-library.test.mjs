@@ -28,7 +28,7 @@ import {
 } from "../src/server/ai-hardware.mjs";
 import {
   LOCAL_MODEL_REPOS,
-} from "../src/server/ai-local-models.mjs";
+} from "../builtin-addons/wargame/server/ai-local-models.mjs";
 
 // Minimal valid WebM (VP8) builder using ffmpeg (plays natively in open-source headless Chromium)
 function makeMinimalWebm(tmpDir) {
@@ -574,6 +574,8 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       TT_BEAMER_BATTLEMAPS_DIR: bmDir,
       TT_BEAMER_PLATFORM_STATE_PATH: path.join(tmpDir, "platform-state.json"),
       TT_BEAMER_LIVE_LOG_PATH: path.join(tmpDir, "live.jsonl"),
+      TT_BEAMER_ACTIVE_BOARD_PATH: path.join(tmpDir, "active-board.json"),
+      TT_BEAMER_BOARDS_DIR: path.join(tmpDir, "boards"),
     },
     stdio: "ignore",
   });
@@ -2153,7 +2155,7 @@ test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors 
   const pyCode = [
     "import importlib.util, json, numpy as np",
     "from PIL import Image",
-    "spec = importlib.util.spec_from_file_location('ai_i2v_worker', 'scripts/ai_i2v_worker.py')",
+    "spec = importlib.util.spec_from_file_location('ai_i2v_worker', 'builtin-addons/wargame/scripts/ai_i2v_worker.py')",
     "mod = importlib.util.module_from_spec(spec)",
     "spec.loader.exec_module(mod)",
     "p_def, n_def = mod.build_motion_prompts('Gentle wind swaying tree canopies', 'forest')",

@@ -194,7 +194,6 @@ export const rosterImporterExtension = {
   name: "Universal Roster Importer (OPR / NewRecruit / Custom)",
   version: "1.0.0",
   category: "wargame-companion",
-  builtin: true,
   description: "Imports OPR Army Forge, NewRecruit/BattleScribe, or custom JSON unit rosters into synchronized unit cards with one-tap range & template projection.",
   actions: [
     "import-roster",

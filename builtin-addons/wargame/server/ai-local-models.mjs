@@ -16,7 +16,11 @@ import { readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { AI_MODEL_CATALOG, detectAiHardware } from "./ai-hardware.mjs";
+import { fileURLToPath } from "node:url";
+import { AI_MODEL_CATALOG, detectAiHardware } from "../../../src/server/ai-hardware.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ADDON_SCRIPTS_DIR = path.resolve(__dirname, "..", "scripts");
 
 function formatBytesHuman(bytes) {
   const b = Math.max(0, Number(bytes) || 0);
@@ -1182,7 +1186,7 @@ print(json.dumps({
       };
     }
 
-    const workerScript = path.resolve(rootDir, "scripts", "ai_inpaint_worker.py");
+    const workerScript = path.resolve(ADDON_SCRIPTS_DIR, "ai_inpaint_worker.py");
     if (!existsSync(workerScript)) {
       return { ok: false, statusCode: 500, error: "AI inpaint worker script is missing." };
     }
@@ -1345,7 +1349,7 @@ print(json.dumps({
       };
     }
 
-    const workerScript = path.resolve(rootDir, "scripts", "ai_inpaint_worker.py");
+    const workerScript = path.resolve(ADDON_SCRIPTS_DIR, "ai_inpaint_worker.py");
     if (!existsSync(workerScript)) {
       return { ok: false, statusCode: 500, error: "AI worker script is missing." };
     }
@@ -1525,7 +1529,7 @@ print(json.dumps({
       };
     }
 
-    const workerScript = path.resolve(rootDir, "scripts", "ai_i2v_worker.py");
+    const workerScript = path.resolve(ADDON_SCRIPTS_DIR, "ai_i2v_worker.py");
     if (!existsSync(workerScript)) {
       return { ok: false, statusCode: 500, error: "AI video animator worker script is missing." };
     }

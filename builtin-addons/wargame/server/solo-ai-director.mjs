@@ -144,7 +144,6 @@ export const soloAiDirectorExtension = {
   name: "Generic Solo / Co-op AI Director",
   version: "1.0.0",
   category: "ai-opponent",
-  builtin: true,
   description: "Offline occlusion-aware tactical AI engine (with optional LLM narrative + TTS narration) that projects movement paths, target rings, and HUD orders onto any tabletop.",
   actions: ["plan-activation", "clear-highlights"],
 

@@ -109,10 +109,37 @@ export default defineAddon({
   bootModules: [
     "/extensions/nemesis/runtime-xeno-hud.js",
     "/extensions/nemesis/xeno-ai-controls.js",
+    "/extensions/nemesis/addon-ai-vision.js",
   ],
   dashboardModule: "/extensions/nemesis/addon-client.js",
   outputModule: "/extensions/nemesis/output.js",
   outputAudioModule: "/extensions/nemesis/output-audio.js",
+  settings: {
+    aiGroup: {
+      id: "boardgames",
+      label: "Board Games · Nemesis & Lockdown",
+    },
+    aiModules: [
+      {
+        id: "xeno",
+        title: "AI Intruder Player",
+        subtitle: "Autonomous AI opponent & voice narrator for Nemesis",
+        scopeLabel: "Cloud",
+        scopeKind: "cloud",
+        usesSharedModelAccess: true,
+        module: "/extensions/nemesis/addon-ai-xeno.js",
+      },
+      {
+        id: "vision",
+        title: "Piece Recognition",
+        subtitle: "Camera AI model for automatic Nemesis animations",
+        scopeLabel: "Local · GPU / CPU",
+        scopeKind: "local",
+        usesSharedModelAccess: false,
+        module: "/extensions/nemesis/addon-ai-vision.js",
+      },
+    ],
+  },
   actions: [
     { id: "get-state", label: "Get Nemesis Xeno AI state" },
   ],

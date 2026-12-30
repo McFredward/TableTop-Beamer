@@ -23,12 +23,28 @@ if (tools) {
     }
   }
 
-  for (const { button, panel } of disclosures) {
+  function bindDisclosure(button, panel) {
+    if (!button || !panel) return;
+    if (disclosures.some(d => d.button === button)) return;
+    const entry = { button, panel };
+    disclosures.push(entry);
+    button.addEventListener("click", () => {
+      openButton = panel.hidden ? button : null;
+      updateTools();
+    });
+    updateTools();
+  }
+
+  for (const { button, panel } of [...disclosures]) {
     button.addEventListener("click", () => {
       openButton = panel.hidden ? button : null;
       updateTools();
     });
   }
+  window.TT_BEAMER_DASHBOARD_TOOLS = {
+    registerDisclosure: bindDisclosure,
+    refresh: updateTools,
+  };
   new MutationObserver(updateTools).observe(controlPanel, { attributes: true, attributeFilter: ["data-active-view"] });
   updateTools();
 }

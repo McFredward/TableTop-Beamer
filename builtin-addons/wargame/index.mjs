@@ -7,6 +7,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStaticAssetHandler, defineAddon } from "../../src/server/addon-sdk.mjs";
+import { createAiLocalModelsManager } from "./server/ai-local-models.mjs";
 import { BUILTIN_KITS, mergeKitIntoBoard } from "./server/platform-kits.mjs";
 import { rosterImporterExtension } from "./server/roster-importer.mjs";
 import { soloAiDirectorExtension } from "./server/solo-ai-director.mjs";
@@ -25,8 +26,7 @@ const WARGAME_DEFAULT_BOARD = Object.freeze({
     imageSrc: "/config/boards/assets/wargame-surface.svg",
     imageWidth: 1760,
     imageHeight: 1200,
-    source: "builtin-addon",
-    builtin: true,
+    source: "addon",
     exportable: false,
     deletable: false,
   },
@@ -105,11 +105,38 @@ export default defineAddon({
     },
   },
   bootModules: [
+    "/extensions/wargame/addon-ai-battlemaps.js",
     "/extensions/wargame/runtime-platform-overlay.js",
     "/extensions/wargame/runtime-platform-hud.js",
     "/extensions/wargame/platform-controls.js",
   ],
   dashboardModule: "/extensions/wargame/addon-client.js",
+  settings: {
+    aiGroup: {
+      id: "wargames",
+      label: "Wargames / RPG · Battlemaps",
+    },
+    aiModules: [
+      {
+        id: "i2v",
+        title: "Battlemap Animator (Video)",
+        subtitle: "Turn static battlemaps into seamless looping videos",
+        scopeLabel: "Runs on your GPU",
+        scopeKind: "gpu",
+        usesSharedModelAccess: false,
+        module: "/extensions/wargame/addon-ai-i2v.js",
+      },
+      {
+        id: "inpaint",
+        title: "Battlemap Create & Edit",
+        subtitle: "Generate new battlemaps or paint AI edits directly on the map",
+        scopeLabel: "Runs on your GPU",
+        scopeKind: "gpu",
+        usesSharedModelAccess: false,
+        module: "/extensions/wargame/addon-ai-inpaint.js",
+      },
+    ],
+  },
 
   async init(hostApi) {
     hostApi.registerAssetMap?.([
@@ -120,10 +147,19 @@ export default defineAddon({
       },
     ]);
 
-    hostApi.registerSubExtension?.({ ...rosterImporterExtension, builtin: true });
-    hostApi.registerSubExtension?.({ ...soloAiDirectorExtension, builtin: true });
+    hostApi.registerSubExtension?.(rosterImporterExtension);
+    hostApi.registerSubExtension?.(soloAiDirectorExtension);
+
+    const rootDir = hostApi.rootDir || process.cwd();
+    const aiLocalModels = createAiLocalModelsManager({
+      rootDir,
+      modelsRootDir: process.env.TT_BEAMER_AI_MODELS_DIR
+        ? path.resolve(process.env.TT_BEAMER_AI_MODELS_DIR)
+        : path.join(rootDir, "config", "ai-models"),
+    });
 
     hostApi.registerLifecycleHooks?.({
+      isBackgroundInstallActive: () => Boolean(aiLocalModels.isBusy?.() ?? aiLocalModels.getStatus()?.installing),
       getCatalogSlice: () => ({
         builtinKits: Object.entries(BUILTIN_KITS).map(([id, kit]) => ({
           id,
@@ -138,7 +174,6 @@ export default defineAddon({
       ),
     });
 
-    const rootDir = hostApi.rootDir || process.cwd();
     const battlemapsDir = hostApi.battlemapsDir
       || (process.env.TT_BEAMER_BATTLEMAPS_DIR
         ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
@@ -152,7 +187,7 @@ export default defineAddon({
         getBoard: (boardId) => hostApi.boards?.read?.(boardId) ?? null,
         persistBoardFull: hostApi.persistBoardFull ?? null,
         battlemapsDir,
-        aiLocalModels: hostApi.aiLocalModels ?? null,
+        aiLocalModels,
         readRawBody: hostApi.readRawBody ?? null,
         parseJsonBody: hostApi.parseJsonBody,
         sendJson: hostApi.sendJson,
@@ -160,6 +195,7 @@ export default defineAddon({
       hostApi.registerApiRoute?.("/api/platform/battlemaps", handleWargameRoute);
       hostApi.registerApiRoute?.("/api/platform/battlemap", handleWargameRoute);
       hostApi.registerApiRoute?.("/api/platform/kits", handleWargameRoute);
+      hostApi.registerApiRoute?.("/api/platform/ai/models", handleWargameRoute);
     }
   },
 

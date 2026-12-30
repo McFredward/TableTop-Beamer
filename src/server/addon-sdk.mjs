@@ -144,7 +144,6 @@ const ALLOWED_SETTINGS_TABS = new Set([
   "addons",
 ]);
 const DEFAULT_DISABLED_SETTINGS_TABS = Object.freeze(["rooms", "areas", "objects", "animations"]);
-const BUILTIN_AI_MODULE_IDS = new Set(["xeno", "vision", "i2v", "inpaint"]);
 const ALLOWED_AI_SCOPE_KINDS = new Set(["cloud", "local", "gpu"]);
 const ALLOWED_CALIBRATION_MODES = new Set(["table", "board"]);
 
@@ -518,40 +517,68 @@ export function defineAddonBoard(addonId, rawBoard) {
   };
 }
 
+function normalizeSingleAiModule(addonId, rawAi, { name = addonId, index = 0 } = {}) {
+  if (!rawAi || typeof rawAi !== "object") return null;
+  const mod = normalizeAddonRoutePath(addonId, rawAi.module);
+  const rawId = typeof rawAi.id === "string" && rawAi.id.trim()
+    ? rawAi.id.trim().toLowerCase()
+    : (index === 0 ? `${addonId}-ai` : `${addonId}-ai-${index + 1}`);
+  const scopeKind = ALLOWED_AI_SCOPE_KINDS.has(String(rawAi.scopeKind || "").trim().toLowerCase())
+    ? String(rawAi.scopeKind).trim().toLowerCase()
+    : "cloud";
+  const defaultScopeLabel = scopeKind === "gpu" ? "Runs on your GPU" : (scopeKind === "local" ? "Local · GPU / CPU" : "Cloud");
+  if (!mod || !EXTENSION_ID_RE.test(rawId)) return null;
+  const boardIds = Array.isArray(rawAi.boardIds)
+    ? [...new Set(rawAi.boardIds.map(v => String(v || "").trim().toLowerCase()).filter(Boolean))].slice(0, 16)
+    : null;
+  return {
+    id: rawId,
+    title: typeof rawAi.title === "string" && rawAi.title.trim() ? rawAi.title.trim().slice(0, 64) : `${name} AI`,
+    subtitle: typeof rawAi.subtitle === "string" ? rawAi.subtitle.trim().slice(0, 140) : "",
+    scopeLabel: typeof rawAi.scopeLabel === "string" && rawAi.scopeLabel.trim()
+      ? rawAi.scopeLabel.trim().slice(0, 32)
+      : defaultScopeLabel,
+    scopeKind,
+    usesSharedModelAccess: rawAi.usesSharedModelAccess !== false && scopeKind === "cloud",
+    ...(boardIds && boardIds.length ? { boardIds } : {}),
+    module: mod,
+  };
+}
+
 /**
- * Normalize optional Settings contributions declared by an add-on (`settings.ai`, `settings.board`, `settings.system`).
+ * Normalize optional Settings contributions declared by an add-on (`settings.ai`, `settings.aiGroup`, `settings.aiModules`, `settings.board`, `settings.system`).
  */
 export function defineAddonSettings(addonId, rawSettings, { name = addonId, legacySettingsModule = null } = {}) {
   const src = rawSettings && typeof rawSettings === "object" ? rawSettings : {};
-  let ai = null;
-  if (src.ai && typeof src.ai === "object") {
-    const mod = normalizeAddonRoutePath(addonId, src.ai.module);
-    const rawId = typeof src.ai.id === "string" && src.ai.id.trim()
-      ? src.ai.id.trim().toLowerCase()
-      : `${addonId}-ai`;
-    const scopeKind = ALLOWED_AI_SCOPE_KINDS.has(String(src.ai.scopeKind || "").trim().toLowerCase())
-      ? String(src.ai.scopeKind).trim().toLowerCase()
-      : "cloud";
-    const defaultScopeLabel = scopeKind === "gpu" ? "Runs on your GPU" : (scopeKind === "local" ? "Local · GPU / CPU" : "Cloud");
-    if (mod && EXTENSION_ID_RE.test(rawId) && !BUILTIN_AI_MODULE_IDS.has(rawId)) {
-      ai = {
-        id: rawId,
-        title: typeof src.ai.title === "string" && src.ai.title.trim() ? src.ai.title.trim().slice(0, 64) : `${name} AI`,
-        subtitle: typeof src.ai.subtitle === "string" ? src.ai.subtitle.trim().slice(0, 140) : "",
-        scopeLabel: typeof src.ai.scopeLabel === "string" && src.ai.scopeLabel.trim()
-          ? src.ai.scopeLabel.trim().slice(0, 32)
-          : defaultScopeLabel,
-        scopeKind,
-        usesSharedModelAccess: src.ai.usesSharedModelAccess !== false && scopeKind === "cloud",
-        module: mod,
-      };
-    }
+  const aiModules = [];
+  const seenAiIds = new Set();
+  const rawList = Array.isArray(src.aiModules)
+    ? src.aiModules
+    : (src.ai && typeof src.ai === "object" ? [src.ai] : []);
+  for (let i = 0; i < Math.min(rawList.length, 8); i += 1) {
+    const norm = normalizeSingleAiModule(addonId, rawList[i], { name, index: i });
+    if (!norm || seenAiIds.has(norm.id)) continue;
+    seenAiIds.add(norm.id);
+    aiModules.push(norm);
+  }
+  const ai = aiModules[0] || null;
+  let aiGroup = null;
+  if (src.aiGroup && typeof src.aiGroup === "object") {
+    const gid = typeof src.aiGroup.id === "string" && EXTENSION_ID_RE.test(src.aiGroup.id.trim().toLowerCase())
+      ? src.aiGroup.id.trim().toLowerCase()
+      : addonId;
+    const glabel = typeof src.aiGroup.label === "string" && src.aiGroup.label.trim()
+      ? src.aiGroup.label.trim().slice(0, 80)
+      : name;
+    aiGroup = { id: gid, label: glabel };
   }
   const board = normalizeAddonRoutePath(addonId, src.board ?? legacySettingsModule);
   const system = normalizeAddonRoutePath(addonId, src.system);
-  if (!ai && !board && !system) return null;
+  if (!ai && aiModules.length === 0 && !board && !system) return null;
   return {
     ...(ai ? { ai } : {}),
+    ...(aiModules.length ? { aiModules } : {}),
+    ...(aiGroup ? { aiGroup } : {}),
     ...(board ? { board } : {}),
     ...(system ? { system } : {}),
   };
@@ -686,23 +713,40 @@ export function validateAddonManifest(raw) {
     if (typeof raw.settings !== "object") {
       errors.push("`settings` must be an object descriptor.");
     } else {
+      const validateAiSpec = (spec, label) => {
+        if (typeof spec !== "object" || spec === null) {
+          errors.push(`\`${label}\` must be an object with \`{ id, title, module }\`.`);
+          return;
+        }
+        if (!normalizeAddonRoutePath(id, spec.module)) {
+          errors.push(`\`${label}.module\` must start with '/extensions/${id}/' and contain no '..' or spaces.`);
+        }
+        if (spec.id !== undefined) {
+          const aiId = String(spec.id || "").trim().toLowerCase();
+          if (!EXTENSION_ID_RE.test(aiId)) {
+            errors.push(`\`${label}.id\` must be lowercase alphanumeric + hyphens.`);
+          }
+        }
+        if (spec.scopeKind !== undefined && !ALLOWED_AI_SCOPE_KINDS.has(String(spec.scopeKind).trim().toLowerCase())) {
+          errors.push(`\`${label}.scopeKind\` must be 'cloud', 'local', or 'gpu'.`);
+        }
+      };
       if (raw.settings.ai !== undefined && raw.settings.ai !== null) {
-        if (typeof raw.settings.ai !== "object") {
-          errors.push("`settings.ai` must be an object with `{ id, title, module }`.");
+        validateAiSpec(raw.settings.ai, "settings.ai");
+      }
+      if (raw.settings.aiModules !== undefined && raw.settings.aiModules !== null) {
+        if (!Array.isArray(raw.settings.aiModules) || raw.settings.aiModules.length > 8) {
+          errors.push("`settings.aiModules` must be an array of up to 8 AI module descriptors.");
         } else {
-          if (!normalizeAddonRoutePath(id, raw.settings.ai.module)) {
-            errors.push(`\`settings.ai.module\` must start with '/extensions/${id}/' and contain no '..' or spaces.`);
-          }
-          if (raw.settings.ai.id !== undefined) {
-            const aiId = String(raw.settings.ai.id || "").trim().toLowerCase();
-            if (!EXTENSION_ID_RE.test(aiId)) {
-              errors.push("`settings.ai.id` must be lowercase alphanumeric + hyphens.");
-            } else if (BUILTIN_AI_MODULE_IDS.has(aiId)) {
-              errors.push(`\`settings.ai.id\` cannot collide with built-in AI module '${aiId}'.`);
+          const seenAiIds = new Set();
+          for (let i = 0; i < raw.settings.aiModules.length; i += 1) {
+            validateAiSpec(raw.settings.aiModules[i], `settings.aiModules[${i}]`);
+            const aiId = String(raw.settings.aiModules[i]?.id || "").trim().toLowerCase();
+            if (aiId && seenAiIds.has(aiId)) {
+              errors.push(`Duplicate \`settings.aiModules\` id '${aiId}'.`);
+            } else if (aiId) {
+              seenAiIds.add(aiId);
             }
-          }
-          if (raw.settings.ai.scopeKind !== undefined && !ALLOWED_AI_SCOPE_KINDS.has(String(raw.settings.ai.scopeKind).trim().toLowerCase())) {
-            errors.push("`settings.ai.scopeKind` must be 'cloud', 'local', or 'gpu'.");
           }
         }
       }

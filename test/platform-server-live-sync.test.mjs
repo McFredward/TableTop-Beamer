@@ -47,6 +47,8 @@ async function spawnRealServer(port, tempDir) {
       TT_BEAMER_PLATFORM_STATE_PATH: path.join(tempDir, "platform-state.json"),
       TT_BEAMER_LIVE_LOG_PATH: path.join(tempDir, "live-sync.jsonl"),
       TT_BEAMER_XENO_STATE_PATH: path.join(tempDir, "xeno-state.json"),
+      TT_BEAMER_ACTIVE_BOARD_PATH: path.join(tempDir, "active-board.json"),
+      TT_BEAMER_BOARDS_DIR: path.join(tempDir, "boards"),
     },
   });
   proc.stderr.on("data", chunk => stderr.push(chunk));
@@ -189,12 +191,13 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
   let finalOutput = null;
 
   try {
-    // 1. Verify dashboard HTML & every new modular ES script loads with HTTP 200
+    // 1. Verify board-agnostic dashboard HTML & every modular add-on ES script loads with HTTP 200
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes("dashboard-platform-tools"), "index.html must include dashboard-platform-tools");
-    assert.ok(html.includes("platform-settings-panel"), "index.html must include platform-settings-panel");
+    assert.ok(html.includes("new-board-wizard-dialog"), "index.html must include core new-board-wizard-dialog");
+    assert.ok(html.includes("ai-settings-page"), "index.html must include core ai-settings-page");
+    assert.ok(!html.includes("dashboard-platform-tools"), "index.html must stay board-agnostic (Wargame injects its own tools DOM)");
 
     const assets = [
       "/src/app/lib/domain/platform-board.js",

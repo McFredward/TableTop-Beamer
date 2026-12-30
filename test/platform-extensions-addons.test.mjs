@@ -638,17 +638,40 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
   }
 });
 
-test("addon-sdk supports settings.ai contributions, full-table calibration mode, and virtual board calibration persistence", async () => {
-  // Reject built-in AI module ID collision
-  const badCollision = validateAddonManifest({
+test("addon-sdk supports settings.ai & settings.aiModules contributions, full-table calibration mode, and virtual board calibration persistence", async () => {
+  // Reject duplicate IDs within settings.aiModules and invalid module route
+  const badDuplicate = validateAddonManifest({
     id: "card-demo",
     name: "Card Demo",
     version: "1.0.0",
     handleAction: async () => ({}),
-    settings: { ai: { id: "xeno", module: "/extensions/card-demo/ai.js" } },
+    settings: {
+      aiModules: [
+        { id: "dup-ai", module: "/extensions/card-demo/ai-a.js" },
+        { id: "dup-ai", module: "/extensions/card-demo/ai-b.js" },
+      ],
+    },
   });
-  assert.equal(badCollision.ok, false);
-  assert.ok(badCollision.errors.some(e => e.includes("collide")));
+  assert.equal(badDuplicate.ok, false);
+  assert.ok(badDuplicate.errors.some(e => e.includes("Duplicate")));
+
+  // Multi-tab settings.aiModules + aiGroup
+  const multiManifest = defineAddon({
+    id: "multi-demo",
+    name: "Multi Demo",
+    version: "1.0.0",
+    handleAction: async () => ({ ok: true }),
+    settings: {
+      aiGroup: { id: "multi-group", label: "Multi Demo AI" },
+      aiModules: [
+        { id: "alpha", title: "Alpha AI", scopeKind: "cloud", module: "/extensions/multi-demo/a.js" },
+        { id: "beta", title: "Beta GPU", scopeKind: "gpu", module: "/extensions/multi-demo/b.js" },
+      ],
+    },
+  });
+  assert.equal(multiManifest.settings?.aiGroup?.id, "multi-group");
+  assert.equal(multiManifest.settings?.aiModules?.length, 2);
+  assert.equal(multiManifest.settings?.ai?.id, "alpha");
 
   // Valid full-table board + settings.ai manifest
   const manifest = defineAddon({

@@ -38,7 +38,6 @@ import { readDisabledDeveloperAddonIds } from "./src/server/extension-catalog.mj
 import { createExtensionInstaller } from "./src/server/extension-installer.mjs";
 import { BOARD_PACKAGE_STATE_FILE, createBoardPackageAddonAdapter } from "./src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
-import { createAiLocalModelsManager } from "./src/server/ai-local-models.mjs";
 import { createBuiltinAddonsRegistry, readBuiltinBoardPackageSync } from "./src/server/builtin-addons.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
@@ -262,12 +261,16 @@ const platformService = createPlatformService({
 const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
   ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
   : path.join(ROOT_DIR, "config", "battlemaps");
-const aiLocalModels = createAiLocalModelsManager({
-  rootDir: ROOT_DIR,
-  modelsRootDir: process.env.TT_BEAMER_AI_MODELS_DIR
-    ? path.resolve(process.env.TT_BEAMER_AI_MODELS_DIR)
-    : path.join(ROOT_DIR, "config", "ai-models"),
-});
+const BOARD_STORAGE_DIR = process.env.TT_BEAMER_BOARDS_DIR
+  ? path.resolve(process.env.TT_BEAMER_BOARDS_DIR)
+  : path.join(ROOT_DIR, "config", "boards");
+const BOARD_ASSETS_DIR = path.join(BOARD_STORAGE_DIR, "assets");
+const EXTENSIONS_DIR = process.env.TT_BEAMER_EXTENSIONS_DIR
+  ? path.resolve(process.env.TT_BEAMER_EXTENSIONS_DIR)
+  : path.join(ROOT_DIR, "extensions");
+const LOCAL_EXTENSIONS_CATALOG_PATH = process.env.TT_BEAMER_LOCAL_CATALOG_PATH
+  ? path.resolve(process.env.TT_BEAMER_LOCAL_CATALOG_PATH)
+  : path.join(ROOT_DIR, "config", "extensions.local.json");
 const builtinAddons = createBuiltinAddonsRegistry({
   rootDir: ROOT_DIR,
   builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
@@ -288,14 +291,13 @@ platformExtensionHost = createPlatformExtensionHost({
       }
     }
   },
-  extensionsDir: path.join(ROOT_DIR, "extensions"),
+  extensionsDir: EXTENSIONS_DIR,
   builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
-  isExtensionDisabled: (extId) => readDisabledDeveloperAddonIds(path.join(ROOT_DIR, "config", "extensions.local.json")).includes(String(extId || "").toLowerCase()),
+  isExtensionDisabled: (extId) => readDisabledDeveloperAddonIds(LOCAL_EXTENSIONS_CATALOG_PATH).includes(String(extId || "").toLowerCase()),
   hostHelpers: {
     aiProviders: xenoAiProviders,
     credentialsStore: xenoAiCredentials,
     voiceService: xenoAiVoice,
-    aiLocalModels,
     battlemapsDir: BATTLEMAPS_DIR,
     rootDir: ROOT_DIR,
     getSpeechLanguage: () => speechLanguage,
@@ -323,8 +325,8 @@ platformExtensionHost = createPlatformExtensionHost({
 });
 const boardPackageAddonAdapter = createBoardPackageAddonAdapter({
   rootDir: ROOT_DIR,
-  boardStorageDir: path.join(ROOT_DIR, "config", "boards"),
-  boardAssetsDir: path.join(ROOT_DIR, "config", "boards", "assets"),
+  boardStorageDir: BOARD_STORAGE_DIR,
+  boardAssetsDir: BOARD_ASSETS_DIR,
   resourcesDir: path.join(ROOT_DIR, "resources"),
   normalizeBoardDefinition: (incoming, opts) => normalizeBoardDefinition(incoming, opts),
   migratePlayAreaProfile: (incoming) => playAreaLayout.migratePlayAreaProfile(incoming),
@@ -338,7 +340,8 @@ const boardPackageAddonAdapter = createBoardPackageAddonAdapter({
 });
 const extensionInstaller = createExtensionInstaller({
   rootDir: ROOT_DIR,
-  extensionsDir: path.join(ROOT_DIR, "extensions"),
+  extensionsDir: EXTENSIONS_DIR,
+  localCatalogPath: LOCAL_EXTENSIONS_CATALOG_PATH,
   extensionHost: platformExtensionHost,
   boardPackageAdapter: boardPackageAddonAdapter,
 });
@@ -609,9 +612,8 @@ const handlePlatformRoute = createPlatformRouteHandler({
     running: false,
     provider: null,
   }),
-  aiLocalModels,
-  // RPG / Wargame automatic figure detection archived in v2.3.0 (see docs/archive/wargame-figure-detection-and-mask.md).
-  // Nemesis & Nemesis: Lockdown camera vision/automation are completely separate and untouched.
+  aiProviders: xenoAiProviders,
+  credentialsStore: xenoAiCredentials,
   detectBaseObjects: async () => ({
     ok: true,
     available: false,
@@ -659,8 +661,6 @@ const diagnosticCollector = createDiagnosticCollector({
 diagnosticCollector.installConsoleCapture();
 const PROJECTION_PROFILES_PATH = path.join(ROOT_DIR, "config", "projection-profiles.json");
 const AUTO_CALIBRATED_PROFILE = "autocalibrated";
-const BOARD_STORAGE_DIR = path.join(ROOT_DIR, "config", "boards");
-const BOARD_ASSETS_DIR = path.join(BOARD_STORAGE_DIR, "assets");
 const RESOURCES_DIR = path.join(ROOT_DIR, "resources");
 // Phase 58 Wave 3: server-side cache for ffmpeg-reversed mp4 files.
 // Keyed by source filename + mtime; cache miss spawns ffmpeg -vf
@@ -743,7 +743,9 @@ const BOARD_PROFILE_FIELDS = Object.freeze([
 // then re-evaluate the effective codec and restart the host ONLY when it
 // actually changed — so a board switch with the same codec causes no
 // /output reconnect.
-const ACTIVE_BOARD_JSON_PATH = path.join(ROOT_DIR, "config", "active-board.json");
+const ACTIVE_BOARD_JSON_PATH = process.env.TT_BEAMER_ACTIVE_BOARD_PATH
+  ? path.resolve(process.env.TT_BEAMER_ACTIVE_BOARD_PATH)
+  : path.join(ROOT_DIR, "config", "active-board.json");
 
 async function persistActiveBoardId(boardId) {
   if (!boardId || typeof boardId !== "string") return;
@@ -3806,6 +3808,7 @@ function toSafePath(urlPath) {
   const resolved = resolvePublicStaticFile(urlPath || "/", null, {
     rootDir: ROOT_DIR,
     battlemapsDir: BATTLEMAPS_DIR,
+    boardAssetsDir: BOARD_ASSETS_DIR,
   });
   return resolved ? resolved.filePath : null;
 }
@@ -4662,8 +4665,8 @@ async function _resolveBoardImageDimensions(imageSrc) {
   // URLs (http/https/data:) can't be read from disk; client will fall
   // back to a 1:1 default polygon in that case.
   if (!raw.startsWith("/config/boards/assets/")) return null;
-  const rel = raw.replace(/^\/+/, "");
-  const abs = path.join(ROOT_DIR, rel);
+  const rel = raw.slice("/config/boards/assets/".length);
+  const abs = path.join(BOARD_ASSETS_DIR, rel);
   const direct = await _probeImageDimensions(abs);
   if (direct) return direct;
   const builtinAsset = builtinAddons.resolveAssetFile(raw) ?? platformExtensionHost?.resolveAddonAsset?.(raw);
@@ -5767,7 +5770,7 @@ async function handleBoardDelete(req, res) {
     const parsedBoard = JSON.parse(raw);
     const addonPkgId = typeof parsedBoard?.addonPackageId === "string" ? parsedBoard.addonPackageId.trim() : "";
     if (addonPkgId && /^[a-z0-9][a-z0-9-]{0,63}$/.test(addonPkgId)) {
-      const statePath = path.join(ROOT_DIR, "extensions", addonPkgId, BOARD_PACKAGE_STATE_FILE);
+      const statePath = path.join(EXTENSIONS_DIR, addonPkgId, BOARD_PACKAGE_STATE_FILE);
       if (await pathExists(statePath)) {
         sendJson(res, 409, { error: "Remove this add-on board under Settings -> Add-ons.", code: "DELETE_ADDON_FORBIDDEN", boardId });
         return;
@@ -5955,6 +5958,7 @@ function resolveStaticPath(urlValue, routePath) {
   return resolvePublicStaticFile(urlValue || routePath || "/", routePath, {
     rootDir: ROOT_DIR,
     battlemapsDir: BATTLEMAPS_DIR,
+    boardAssetsDir: BOARD_ASSETS_DIR,
   });
 }
 
@@ -6734,7 +6738,7 @@ const server = createServer(async (req, res) => {
             + `${report?.healRequested ? " [healRequested]" : ""}`,
           );
         }
-        const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
+        const aiBusy = Boolean(platformExtensionHost.isBackgroundInstallActive?.());
         const isCaptureHardwareStall = /CameraFrozenError|CameraCaptureTimeoutError|CameraOpenTimeoutError|CameraTrackMutedError|grabFrame timed out|takePhoto timed out|openBoardCameraStream timed out|track stayed muted|camera image frozen/i.test(errText);
         const isNetworkUploadStall = !isCaptureHardwareStall &&
           /Camera upload|Failed to fetch|NetworkError|HTTP 5|HTTP 429|Camera stream slowed|encoder/i.test(errText);
@@ -7611,7 +7615,7 @@ const server = createServer(async (req, res) => {
 
       const imagePaths = { boardImagePath: null };
       const imageEntries = new Map();
-      const boardAssetsRoot = path.resolve(ROOT_DIR, "config", "boards", "assets");
+      const boardAssetsRoot = path.resolve(BOARD_ASSETS_DIR);
       const resourcesRoot = path.resolve(ROOT_DIR, "resources");
       for (const [packageField, metadataField] of Object.entries(BOARD_PACKAGE_IMAGE_FIELDS)) {
         const relPath = String(board?.metadata?.[metadataField] || "").replace(/^\/+/, "");
@@ -8590,7 +8594,10 @@ await platformExtensionHost.ensureDiscovered();
 try {
   let activeBoardId = null;
   try {
-    const raw = readFileSync(path.join(ROOT_DIR, "config", "runtime-active-animations.json"), "utf8");
+    const srcPath = process.env.TT_BEAMER_ACTIVE_BOARD_PATH
+      ? ACTIVE_BOARD_JSON_PATH
+      : path.join(ROOT_DIR, "config", "runtime-active-animations.json");
+    const raw = readFileSync(srcPath, "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.boardId === "string") activeBoardId = parsed.boardId;
   } catch { /* missing or unparseable — fall back below */ }
@@ -8684,7 +8691,7 @@ const midGameCameraWatchdogTimer = setInterval(() => {
   if (!outputCamera.enabled) return;
   const piAddr = fixedCameraAddress ?? readPairedCameraAddress(PAIRED_CAMERA_PATH);
   if (!piAddr || isLoopbackPeerAddress(piAddr)) return;
-  const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
+  const aiBusy = Boolean(platformExtensionHost.isBackgroundInstallActive?.());
   if (aiBusy || snap.healing || snap.framesReceived <= 0) return;
   const midGameStalled = snap.status === "frozen" || (snap.status === "stale" && (snap.staleMs ?? 0) >= 25_000);
   if (!midGameStalled) return;

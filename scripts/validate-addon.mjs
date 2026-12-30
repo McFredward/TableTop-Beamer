@@ -144,6 +144,7 @@ export async function validateAddonDirectory(targetDir) {
       manifest.outputModule,
       manifest.outputAudioModule,
       manifest.settings?.ai?.module,
+      ...(Array.isArray(manifest.settings?.aiModules) ? manifest.settings.aiModules.map(m => m?.module) : []),
       manifest.settings?.board,
       manifest.settings?.system,
     ].filter(Boolean);

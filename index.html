@@ -269,16 +269,7 @@
             <span>Audio</span>
             <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
-          <button id="dashboard-platform-tools-button" class="dashboard-tool-button" type="button"
-            aria-controls="dashboard-platform-tools" aria-expanded="false" hidden>
-            <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 17L17 4l3 3L7 20H4v-3zM14 7l3 3"/>
-            </svg>
-            <span>Tools</span>
-            <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-          </button>
         </div>
-        <div id="dashboard-platform-tools" class="dashboard-tool-panel dashboard-platform-tools" hidden></div>
         <div id="dashboard-projection-tools" class="dashboard-tool-panel dashboard-projection-tools" hidden>
           <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
             aria-pressed="false" title="Toggle align mode" aria-label="Toggle align mode">Manual align</button>
@@ -304,126 +295,12 @@
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
           <span id="ship-ambience-status" class="sr-only" role="status"></span>
-          <div id="xeno-audio-tools-group" class="dashboard-audio-subgroup" role="group" aria-labelledby="xeno-audio-tools-heading" hidden>
-            <div class="dashboard-audio-subgroup-head">
-              <span id="xeno-audio-tools-heading" class="dashboard-audio-subgroup-title">AI Intruder Player</span>
-              <span id="xeno-audio-tools-state" class="dashboard-audio-subgroup-state" data-active="false">AI off</span>
-            </div>
-            <button id="xeno-sfx-switch" class="dashboard-switch" type="button" role="switch"
-              aria-checked="true" title="AI Intruder Player turn sound effects (bio-scanner, shrieks, footsteps, door breach)" hidden>
-              <span class="dashboard-switch-label">Sound effects <span id="xeno-sfx-indicator" aria-hidden="true">On</span></span>
-              <span class="dashboard-switch-track" aria-hidden="true"></span>
-            </button>
-            <button id="xeno-voice-switch" class="dashboard-switch" type="button" role="switch"
-              aria-checked="false" hidden>
-              <span class="dashboard-switch-label">Voice <span id="xeno-voice-indicator" aria-hidden="true">Off</span></span>
-              <span class="dashboard-switch-track" aria-hidden="true"></span>
-            </button>
-            <label id="xeno-voice-profile-row" class="speech-language-control xeno-voice-profile-control" hidden>
-              Voice style
-              <select id="xeno-voice-profile-select" aria-label="AI Intruder Player voice style">
-                <option value="abyss">Abyss (Deep Male)</option>
-                <option value="whisper">Hive Whisper</option>
-                <option value="apex">Apex (Hunter)</option>
-                <option value="mother">Brood Mother (Female)</option>
-                <option value="clinical">Ship Log (Clear)</option>
-              </select>
-            </label>
-          </div>
         </div>
         <div id="align-mode-indicator" class="align-mode-indicator" style="display:none" role="status" aria-label="Align mode active">
           <span class="align-mode-indicator-dot" aria-hidden="true"></span>
           <span>Align active</span>
         </div>
         <p id="align-mode-dirty-hint" class="hint" aria-live="polite" hidden></p>
-
-        <div id="xeno-ai-dashboard-panel" class="xeno-ai-dashboard-panel" hidden>
-          <button id="xeno-ai-switch" class="dashboard-switch" type="button" role="switch" aria-checked="false">
-            <span class="dashboard-switch-label">AI Intruder Player <span id="xeno-ai-indicator" aria-hidden="true">Off</span></span>
-            <span class="dashboard-switch-track" aria-hidden="true"></span>
-          </button>
-          <div id="xeno-ai-dashboard-body" class="xeno-ai-dashboard-body" hidden>
-            <div class="xeno-dash-status-row">
-              <span id="xeno-ai-phase-pill" class="xeno-phase-pill" data-phase="standby">Standby</span>
-              <span id="xeno-ai-status-line" class="xeno-status-hint" aria-live="polite"></span>
-            </div>
-
-            <div id="xeno-ai-stats" class="xeno-kpi-grid" aria-label="Intruder deck telemetry">
-              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Round</span><strong class="xeno-kpi-value" data-xeno-kpi="round">R1</strong></div>
-              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Hand</span><strong class="xeno-kpi-value" data-xeno-kpi="hand">0/4</strong></div>
-              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Deck</span><strong class="xeno-kpi-value" data-xeno-kpi="deck">10</strong></div>
-              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Discard</span><strong class="xeno-kpi-value" data-xeno-kpi="discard">0</strong></div>
-            </div>
-
-            <div id="xeno-ai-pad-bar" class="xeno-pad-bar" data-pad-state="manual">
-              <canvas id="xeno-ai-pad-preview" class="xeno-pad-preview" width="48" height="48" title="Live Trigger Pad camera ROI" hidden></canvas>
-              <span class="xeno-pad-dot" aria-hidden="true"></span>
-              <span id="xeno-ai-pad-label" class="xeno-pad-label">Trigger Pad · Manual</span>
-              <button type="button" class="xeno-pad-cal-btn" data-xeno-action="recalibrate-pad" title="Re-zero empty Trigger Pad camera baseline">Zero Pad</button>
-            </div>
-
-            <div id="xeno-ai-directive" class="xeno-ai-directive" hidden></div>
-
-            <div id="xeno-ai-card-scan-box" class="xeno-ai-card-scan-box" hidden>
-              <div class="xeno-scan-head">Physical Card Scanner</div>
-              <div id="xeno-ai-scan-warning" class="xeno-scan-warning" hidden></div>
-              <button type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="scan-cards">Scan Cards</button>
-              <div class="xeno-manual-scan-picker"></div>
-            </div>
-
-            <div class="xeno-primary-action-row">
-              <button id="xeno-ai-primary-btn" type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="trigger-turn">Trigger Intruder Turn</button>
-            </div>
-
-            <div class="xeno-ai-undo-row" role="group" aria-label="Turn history">
-              <button id="xeno-ai-undo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="undo-step" disabled title="Undo last Intruder step">↩ Undo</button>
-              <button id="xeno-ai-redo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="redo-step" disabled title="Redo undone Intruder step">↪ Redo</button>
-            </div>
-
-            <div class="xeno-ai-utility-grid">
-              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="open-ai-settings">AI Settings</button>
-              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn is-danger" data-xeno-action="new-match">New Match</button>
-            </div>
-
-            <button id="xeno-ai-thoughts-toggle" type="button" class="rd-btn rd-btn-ghost xeno-thoughts-toggle-btn"
-              aria-pressed="false" aria-controls="xeno-ai-thoughts-panel">
-              <span id="xeno-ai-thoughts-toggle-label">Show AI Thoughts</span>
-              <span id="xeno-ai-thoughts-count" class="xeno-thoughts-count" hidden>0</span>
-            </button>
-            <section id="xeno-ai-thoughts-panel" class="xeno-thoughts-panel" aria-label="AI Intruder thoughts" hidden>
-              <div class="xeno-thoughts-toolbar">
-                <div class="xeno-thoughts-scope" role="group" aria-label="Thought log scope">
-                  <button id="xeno-ai-thoughts-scope-match" type="button" class="xeno-thoughts-chip is-active" data-thoughts-scope="match">This Match</button>
-                  <button id="xeno-ai-thoughts-scope-all" type="button" class="xeno-thoughts-chip" data-thoughts-scope="all">All Logs</button>
-                </div>
-                <button id="xeno-ai-thoughts-refresh" type="button" class="xeno-thoughts-refresh-btn" title="Refresh thoughts">Refresh</button>
-              </div>
-              <div id="xeno-ai-thoughts-list" class="xeno-thoughts-list" aria-live="polite"></div>
-            </section>
-
-            <details id="xeno-ai-chat-details" class="xeno-chat-details">
-              <summary class="xeno-chat-summary">
-                <span>Chat with Intruder</span>
-                <span id="xeno-ai-chat-badge" class="xeno-chat-badge" hidden>Question</span>
-              </summary>
-              <div id="xeno-ai-chat-messages" class="xeno-chat-messages" aria-live="polite"></div>
-              <form id="xeno-ai-chat-form" class="xeno-chat-form">
-                <textarea id="xeno-ai-chat-input" class="xeno-chat-textarea" rows="3"
-                  placeholder="Correct an Intruder, report a character death, or write a longer note with line breaks…"></textarea>
-                <div class="xeno-chat-composer-bar">
-                  <span class="xeno-chat-hint">Enter = new line · Ctrl+Enter to send</span>
-                  <button id="xeno-ai-chat-send" type="submit" class="rd-btn rd-btn-primary xeno-chat-send">Send</button>
-                </div>
-              </form>
-            </details>
-
-            <details id="xeno-ai-debug-details" class="xeno-ai-debug-details">
-              <summary>GM Debug</summary>
-              <div id="xeno-ai-thought-feed" class="xeno-thought-feed"></div>
-              <pre id="xeno-ai-debug-output" class="xeno-ai-debug-output"></pre>
-            </details>
-          </div>
-        </div>
       </section>
 
       <div class="dashboard-sticky-shell dashboard-only" data-view="dashboard">
@@ -433,9 +310,6 @@
         </nav>
         <p id="mobile-layout-status" class="sr-only mobile-layout-status" aria-live="polite">Mobile focus: Control</p>
       </div>
-
-      <section id="dashboard-modular-tools-dock" class="panel dashboard-only dashboard-modular-tools-dock modular-panel-hidden"
-        data-view="dashboard" data-dashboard-zone="trigger" hidden></section>
 
       <section id="dashboard-addon-host" class="dashboard-only dashboard-addon-host modular-panel-hidden"
         data-view="dashboard" data-dashboard-zone="trigger" aria-label="Add-on controls" hidden></section>
@@ -648,13 +522,6 @@
           </select>
         </label>
 
-      </section>
-
-      <section id="platform-settings-panel" class="panel settings-only view-hidden" data-view="settings"
-        data-settings-tab="board" hidden>
-        <h2>Optional features (this board)</h2>
-        <p class="settings-hint">Every board shares the same modular features — turn on only what this board needs.</p>
-        <div id="platform-settings-body"></div>
       </section>
 
       <section id="settings-addon-board-host" class="panel settings-only view-hidden settings-addon-board-host"
@@ -1335,8 +1202,8 @@
   </div>
 
   <!-- Full-page AI Features Setup Workspace (mirrors #animation-editor-page).
-       Houses multiple AI modules: Nemesis AI Intruder Player, Local Battlemap Video Animator (I2V),
-       and Local Battlemap Map Editor (Inpainting). Opens when body[data-ai-settings-open="true"]. -->
+       Populated dynamically by installed add-ons that declare `settings.ai` / `settings.aiModules`.
+       Opens when body[data-ai-settings-open="true"]. -->
   <div id="ai-settings-page" class="ai-settings-page" hidden>
     <header class="ai-page-topbar">
       <button id="ai-page-back" type="button" class="rd-btn rd-btn-ghost ai-page-back"
@@ -1351,57 +1218,17 @@
         <p class="rd-eyebrow">Setup</p>
         <h1 class="rd-h1">AI Features</h1>
       </div>
-      <div id="ai-page-topbar-status" class="ai-page-topbar-status"></div>
+      <div id="ai-page-topbar-status" class="ai-page-topbar-status" hidden></div>
     </header>
     <main class="ai-page-body">
-      <nav id="ai-module-tabs" class="ai-module-hub" role="tablist" aria-label="AI features by game mode">
-        <div class="ai-game-group" data-ai-game-group="boardgames">
-          <div class="ai-game-group-head">
-            <span class="ai-game-group-label">Board Games · Nemesis &amp; Lockdown</span>
-          </div>
-          <div class="ai-game-group-tabs">
-            <button type="button" class="ai-module-tab-btn active" data-ai-module="xeno" role="tab" aria-selected="true">
-              <span class="ai-module-tab-title">AI Intruder Player</span>
-              <span class="ai-module-tab-sub">Autonomous AI opponent &amp; voice narrator for Nemesis</span>
-              <span class="ai-scope-pill is-cloud">Cloud</span>
-            </button>
-            <button type="button" class="ai-module-tab-btn" data-ai-module="vision" role="tab" aria-selected="false">
-              <span class="ai-module-tab-title">Piece Recognition</span>
-              <span class="ai-module-tab-sub">Camera AI model for automatic Nemesis animations</span>
-              <span class="ai-scope-pill is-local">Local · GPU / CPU</span>
-            </button>
-          </div>
+      <nav id="ai-module-tabs" class="ai-module-hub" role="tablist" aria-label="AI features by add-on" hidden></nav>
+      <section id="ai-settings-empty-state" class="ai-page-panel">
+        <h2 class="ai-page-panel-title">No AI add-ons installed</h2>
+        <p class="settings-hint">Install an add-on that includes AI features (such as piece recognition, an AI opponent, or local map tools) under Settings → Add-ons to configure it here.</p>
+        <div class="board-empty-state-actions" style="justify-content:flex-start">
+          <button id="ai-empty-browse-addons" type="button" class="rd-btn rd-btn-primary">Browse Add-ons</button>
         </div>
-        <div class="ai-game-group" data-ai-game-group="wargames">
-          <div class="ai-game-group-head">
-            <span class="ai-game-group-label">Wargames / RPG · Battlemaps</span>
-          </div>
-          <div class="ai-game-group-tabs">
-            <button type="button" class="ai-module-tab-btn" data-ai-module="i2v" role="tab" aria-selected="false">
-              <span class="ai-module-tab-title">Battlemap Animator (Video)</span>
-              <span class="ai-module-tab-sub">Turn static battlemaps into seamless looping videos</span>
-              <span class="ai-scope-pill is-gpu">Runs on your GPU</span>
-            </button>
-            <button type="button" class="ai-module-tab-btn" data-ai-module="inpaint" role="tab" aria-selected="false">
-              <span class="ai-module-tab-title">Battlemap Create &amp; Edit</span>
-              <span class="ai-module-tab-sub">Generate new battlemaps or paint AI edits directly on the map</span>
-              <span class="ai-scope-pill is-gpu">Runs on your GPU</span>
-            </button>
-          </div>
-        </div>
-      </nav>
-
-      <section id="ai-module-panel-xeno" class="ai-module-panel" data-ai-module-panel="xeno">
-        <p class="ai-page-intro">
-          Optional AI module for <strong>Nemesis</strong> and <strong>Nemesis: Lockdown</strong> (Boards A &amp; B) when playing with normal Intruders. Pick an existing AI subscription or enter an API key — TT-Beamer handles installation, sign-in, and verification automatically.
-        </p>
-        <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
-        <div id="xeno-ai-settings-host" class="ai-page-grid"></div>
       </section>
-
-      <section id="ai-module-panel-vision" class="ai-module-panel" data-ai-module-panel="vision" hidden></section>
-      <section id="ai-module-panel-i2v" class="ai-module-panel" data-ai-module-panel="i2v" hidden></section>
-      <section id="ai-module-panel-inpaint" class="ai-module-panel" data-ai-module-panel="inpaint" hidden></section>
     </main>
   </div>
 
@@ -1418,117 +1245,6 @@
     <div id="new-board-wizard-body" class="new-board-wizard-body"></div>
     <p id="new-board-wizard-status" class="settings-hint new-board-wizard-status" aria-live="polite"></p>
     <div id="new-board-wizard-footer" class="app-update-actions new-board-wizard-footer"></div>
-  </dialog>
-
-  <dialog id="xeno-ai-setup-dialog" class="camera-preview xeno-ai-setup-dialog" aria-labelledby="xeno-ai-setup-dialog-title">
-    <header class="camera-preview-header">
-      <h2 id="xeno-ai-setup-dialog-title">AI Intruder Player Not Set Up Yet</h2>
-    </header>
-    <p class="xeno-ai-setup-dialog-text">
-      The <strong>AI Intruder Player</strong> controls the Intruders in Nemesis &amp; Lockdown using an AI model that reads your board camera and plans tactical moves.
-    </p>
-    <p class="xeno-ai-setup-dialog-sub">
-      To turn it on, TT-Beamer needs one-time access via your existing AI subscription (Google Antigravity, Claude Code, or OpenAI Codex) or your own API key. The setup wizard handles everything step by step.
-    </p>
-    <div class="app-update-actions">
-      <button id="xeno-ai-setup-close" class="rd-btn rd-btn-ghost" type="button">Close</button>
-      <button id="xeno-ai-setup-goto" class="rd-btn rd-btn-primary" type="button">Open AI Setup →</button>
-    </div>
-  </dialog>
-
-  <dialog id="xeno-ai-session-dialog" class="camera-preview xeno-setup-dialog xeno-session-dialog" aria-labelledby="xeno-ai-session-dialog-title">
-    <header class="camera-preview-header">
-      <h2 id="xeno-ai-session-dialog-title">Resume Saved Intruder Session?</h2>
-    </header>
-    <p class="xeno-ai-setup-dialog-text">
-      Saved AI Intruder Player sessions were found for this board. Pick a session to continue where you left off, or start a fresh match.
-    </p>
-    <div id="xeno-ai-session-list" class="xeno-session-list"></div>
-    <div class="app-update-actions">
-      <button id="xeno-ai-session-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
-      <button id="xeno-ai-session-new" class="rd-btn rd-btn-primary" type="button">Start New Session</button>
-    </div>
-  </dialog>
-
-  <dialog id="xeno-voice-install-dialog" class="camera-preview xeno-setup-dialog xeno-voice-install-dialog" aria-labelledby="xeno-voice-install-title">
-    <header class="camera-preview-header">
-      <h2 id="xeno-voice-install-title">Set Up AI Voice</h2>
-    </header>
-    <ol id="xeno-voice-install-steps" class="xeno-wizard-steps ai-install-steps" aria-label="Setup steps">
-      <li class="xeno-wizard-step is-current" data-install-step="1">1. Ready</li>
-      <li class="xeno-wizard-step" data-install-step="2">2. Installing</li>
-      <li class="xeno-wizard-step" data-install-step="3">3. Done</li>
-    </ol>
-    <p id="xeno-voice-install-desc" class="xeno-ai-setup-dialog-text"></p>
-    <ul id="xeno-voice-install-checklist" class="ai-wizard-checklist"></ul>
-    <div id="xeno-voice-install-progress-box" class="xeno-voice-install-progress-box" hidden>
-      <div class="xeno-install-progress-head">
-        <span id="xeno-voice-install-stage">Preparing automatic setup…</span>
-        <strong id="xeno-voice-install-pct">0%</strong>
-      </div>
-      <div class="xeno-voice-progress">
-        <div id="xeno-voice-install-fill" class="xeno-voice-progress-fill" style="width: 0%"></div>
-      </div>
-    </div>
-    <div id="xeno-voice-install-done" class="ai-wizard-done-box" hidden>
-      <span class="ai-wizard-done-icon" aria-hidden="true">✓</span>
-      <span><strong>All set!</strong> Your AI voice is installed and ready.</span>
-    </div>
-    <p id="xeno-voice-install-error" class="xeno-verify-status is-error" hidden></p>
-    <div class="app-update-actions">
-      <button id="xeno-voice-install-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
-      <button id="xeno-voice-install-confirm" class="rd-btn rd-btn-primary" type="button">Start automatic setup</button>
-    </div>
-  </dialog>
-
-  <dialog id="ai-local-model-install-dialog" class="camera-preview xeno-setup-dialog xeno-voice-install-dialog" aria-labelledby="ai-local-install-title">
-    <header class="camera-preview-header">
-      <h2 id="ai-local-install-title">Automatic AI Setup</h2>
-    </header>
-    <ol id="ai-local-install-steps" class="xeno-wizard-steps ai-install-steps" aria-label="Setup steps">
-      <li class="xeno-wizard-step is-current" data-install-step="1">1. Ready</li>
-      <li class="xeno-wizard-step" data-install-step="2">2. Installing</li>
-      <li class="xeno-wizard-step" data-install-step="3">3. Done</li>
-    </ol>
-    <p id="ai-local-install-desc" class="xeno-ai-setup-dialog-text"></p>
-    <ul id="ai-local-install-checklist" class="ai-wizard-checklist"></ul>
-    <div id="ai-local-install-model-box" class="ai-advanced-body">
-      <label class="ai-studio-field">
-        <span>AI Model</span>
-        <select id="ai-local-install-model-select"></select>
-      </label>
-      <div id="ai-local-install-token-wrap" class="ai-studio-field ai-install-token-field" hidden>
-        <span>HuggingFace Token (required for this model)</span>
-        <div class="ai-hf-link-row">
-          <a id="ai-local-install-hf-token-link" class="rd-btn rd-btn-ghost ai-hf-link-btn" href="https://huggingface.co/settings/tokens/new?tokenType=read&amp;name=TableTop-Beamer" target="_blank" rel="noopener noreferrer">Create Token on HuggingFace ↗</a>
-          <a id="ai-local-install-hf-license-link" class="rd-btn rd-btn-ghost ai-hf-link-btn" href="https://huggingface.co/black-forest-labs/FLUX.2-klein-9B" target="_blank" rel="noopener noreferrer" hidden>Accept Model License ↗</a>
-        </div>
-        <input id="ai-local-install-token" type="password" autocomplete="off" placeholder="hf_… (paste your Read token here)" />
-      </div>
-    </div>
-    <div id="ai-local-install-progress-box" class="xeno-voice-install-progress-box" hidden>
-      <div class="xeno-install-progress-head">
-        <span id="ai-local-install-stage">Preparing automatic setup…</span>
-        <span class="ai-progress-head-right">
-          <span id="ai-local-install-eta" class="ai-eta-badge" hidden></span>
-          <strong id="ai-local-install-pct">0%</strong>
-        </span>
-      </div>
-      <div class="xeno-voice-progress">
-        <div id="ai-local-install-fill" class="xeno-voice-progress-fill" style="width: 0%"></div>
-      </div>
-      <div id="ai-local-install-detail" class="ai-install-detail-line"></div>
-    </div>
-    <div id="ai-local-install-done" class="ai-wizard-done-box" hidden>
-      <span class="ai-wizard-done-icon" aria-hidden="true">✓</span>
-      <span><strong>All set!</strong> Ready to use right now.</span>
-    </div>
-    <p id="ai-local-install-error" class="xeno-verify-status is-error" hidden></p>
-    <div class="app-update-actions">
-      <button id="ai-local-install-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
-      <button id="ai-local-install-abort" class="rd-btn rd-btn-ghost is-danger" type="button" hidden>Stop</button>
-      <button id="ai-local-install-confirm" class="rd-btn rd-btn-primary" type="button">Start automatic setup</button>
-    </div>
   </dialog>
 
   <dialog id="app-update-dialog" class="camera-preview app-update-dialog" aria-labelledby="app-update-title">
@@ -1836,6 +1552,7 @@
   <script type="module" src="/src/app/runtime/ui/release-update.js"></script>
   <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
+  <script type="module" src="/src/app/runtime/ui/ai-provider-access.js"></script>
   <script type="module" src="/src/app/runtime/ui/ai-studio-settings.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
   <script type="module" src="/src/app/runtime/ui/stage-fullscreen.js"></script>

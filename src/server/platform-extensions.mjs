@@ -236,7 +236,8 @@ export function createPlatformExtensionHost({
       },
       registerSubExtension: (subExt) => {
         if (subExt && typeof subExt === "object" && !extensions.has(subExt.id)) {
-          register(subExt);
+          const parentBuiltin = Boolean(extensions.get(extensionId)?.builtin);
+          register({ ...subExt, parentExtensionId: extensionId, builtin: parentBuiltin });
         }
       },
       getAiCapabilities: ai.getCapabilities,
@@ -247,7 +248,6 @@ export function createPlatformExtensionHost({
       ...(hostHelpers.aiProviders ? { aiProviders: hostHelpers.aiProviders } : {}),
       ...(hostHelpers.credentialsStore ? { credentialsStore: hostHelpers.credentialsStore } : {}),
       ...(hostHelpers.voiceService ? { voiceService: hostHelpers.voiceService } : {}),
-      ...(hostHelpers.aiLocalModels ? { aiLocalModels: hostHelpers.aiLocalModels } : {}),
       ...(hostHelpers.battlemapsDir ? { battlemapsDir: hostHelpers.battlemapsDir } : {}),
       ...(hostHelpers.rootDir ? { rootDir: hostHelpers.rootDir } : {}),
       ...(typeof hostHelpers.getSpeechLanguage === "function" ? { getSpeechLanguage: hostHelpers.getSpeechLanguage } : {}),
@@ -352,6 +352,7 @@ export function createPlatformExtensionHost({
       openPath,
       outputScript: outputModule,
       builtin: extension.builtin === true,
+      parentExtensionId: typeof extension.parentExtensionId === "string" ? extension.parentExtensionId : null,
       initPromise: null,
     };
     extensions.set(extension.id, record);
@@ -400,6 +401,11 @@ export function createPlatformExtensionHost({
     }
     for (const [k, v] of boardFieldNormalizers.entries()) {
       if (v.extensionId === extensionId) boardFieldNormalizers.delete(k);
+    }
+    for (const [childId, childRec] of [...extensions.entries()]) {
+      if (childRec.parentExtensionId === extensionId) {
+        extensions.delete(childId);
+      }
     }
     if (existing.dispose) {
       try {
@@ -579,6 +585,15 @@ export function createPlatformExtensionHost({
     return false;
   }
 
+  function isBackgroundInstallActive() {
+    for (const hooks of lifecycleHooks.values()) {
+      try {
+        if (hooks?.isBackgroundInstallActive?.()) return true;
+      } catch {}
+    }
+    return false;
+  }
+
   function notifyBoardChanged(boardId) {
     for (const hooks of lifecycleHooks.values()) {
       try { hooks?.onBoardChanged?.(boardId); } catch {}
@@ -679,6 +694,7 @@ export function createPlatformExtensionHost({
     handleRequest,
     handleApiRoute,
     isAnyBoardOverlayActive,
+    isBackgroundInstallActive,
     notifyBoardChanged,
     notifyCameraStatusChanged,
     notifyTrackReading,

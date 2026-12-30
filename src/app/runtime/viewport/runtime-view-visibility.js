@@ -63,23 +63,29 @@
     return true;
   }
 
+  function getLiveViewGroups(viewName) {
+    return Array.from(document.querySelectorAll(`[data-view="${viewName}"]`));
+  }
+
   function validateViewExclusivity(expectedView, { silent = false, context = "runtime" } = {}) {
     const leaks = [];
     const expectSettings = expectedView === "settings";
     const rootView = ctx.controlPanel?.dataset.activeView;
+    const settingsGroups = getLiveViewGroups("settings");
+    const dashboardGroups = getLiveViewGroups("dashboard");
 
     if (rootView !== expectedView) {
       leaks.push(`root-view mismatch: expected ${expectedView}, got ${rootView ?? "missing"}`);
     }
 
-    if (expectSettings && ctx.settingsViewGroups.every((entry) => !isViewGroupVisible(entry))) {
+    if (expectSettings && settingsGroups.every((entry) => !isViewGroupVisible(entry))) {
       leaks.push("settings groups unexpectedly hidden");
     }
-    if (!expectSettings && ctx.dashboardViewGroups.every((entry) => !isViewGroupVisible(entry))) {
+    if (!expectSettings && dashboardGroups.every((entry) => !isViewGroupVisible(entry))) {
       leaks.push("dashboard groups unexpectedly hidden");
     }
 
-    for (const entry of ctx.settingsViewGroups) {
+    for (const entry of settingsGroups) {
       if (expectSettings && entry.classList.contains("modular-panel-hidden")) continue;
       const belongsToSection = !entry.dataset.settingsTab ||
         entry.dataset.settingsTab.split(/\s+/).includes(ctx.state.settingsSubtab ?? "board");
@@ -88,7 +94,7 @@
         break;
       }
     }
-    for (const entry of ctx.dashboardViewGroups) {
+    for (const entry of dashboardGroups) {
       if (!expectSettings && entry.classList.contains("modular-panel-hidden")) continue;
       if (isViewGroupVisible(entry) === expectSettings) {
         leaks.push(`dashboard leak: ${entry.tagName.toLowerCase()}`);
@@ -173,8 +179,8 @@
       ctx.controlPanel.dataset.activeView = nextView;
     }
     const showSettings = nextView === "settings";
-    setViewGroupVisibility(ctx.settingsViewGroups, showSettings);
-    setViewGroupVisibility(ctx.dashboardViewGroups, !showSettings);
+    setViewGroupVisibility(getLiveViewGroups("settings"), showSettings);
+    setViewGroupVisibility(getLiveViewGroups("dashboard"), !showSettings);
     ctx.openDashboardViewButton.classList.toggle("active", !showSettings);
     ctx.openSettingsViewButton.classList.toggle("active", showSettings);
     ctx.openDashboardViewButton.setAttribute("aria-pressed", showSettings ? "false" : "true");

@@ -213,7 +213,7 @@
       button.classList.toggle("active", isActive);
       button.setAttribute("aria-pressed", isActive ? "true" : "false");
     }
-    for (const section of ctx.settingsTabbedSections) {
+    for (const section of document.querySelectorAll("[data-settings-tab]")) {
       const isActive = section.dataset.settingsTab.split(/\s+/).includes(activeSubtab);
       const visible = isActive && state.uiView === "settings";
       section.classList.toggle("settings-subtab-hidden", !isActive);

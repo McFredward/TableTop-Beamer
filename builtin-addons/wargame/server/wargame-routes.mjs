@@ -50,12 +50,54 @@ export function createWargameRouteHandler({
       !routePath.startsWith("/api/platform/battlemaps")
       && routePath !== "/api/platform/battlemap"
       && !routePath.startsWith("/api/platform/kits")
+      && !routePath.startsWith("/api/platform/ai/models")
     ) {
       return false;
     }
 
     try {
       const boardId = searchParams.get("boardId") || getActiveBoardId?.();
+
+      // GET /api/platform/ai/models/status — live install status & progress for local Battlemap AI models
+      if (routePath === "/api/platform/ai/models/status" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, status: aiLocalModels?.getStatus?.() ?? { installing: false, models: {} } });
+        return true;
+      }
+
+      // POST /api/platform/ai/models/install — trigger on-demand install + weight download with progress tracking
+      if (routePath === "/api/platform/ai/models/install" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!aiLocalModels) { sendJson(res, 503, { ok: false, error: "Local AI model manager is unavailable." }); return true; }
+        const body = await parseJsonBody(req);
+        const result = await aiLocalModels.startInstall(body.modelId, { hfToken: body.hfToken || "" });
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, { ok: false, error: result.error });
+          return true;
+        }
+        sendJson(res, 200, result);
+        return true;
+      }
+
+      // POST /api/platform/ai/models/cancel — cancel an active local model download/installation
+      if (routePath === "/api/platform/ai/models/cancel" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        sendJson(res, 200, aiLocalModels?.cancelInstall?.() ?? { ok: true });
+        return true;
+      }
+
+      // DELETE /api/platform/ai/models — remove locally downloaded model weights to free disk space
+      if (routePath === "/api/platform/ai/models" && req.method === "DELETE") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!aiLocalModels) { sendJson(res, 503, { ok: false, error: "Local AI model manager is unavailable." }); return true; }
+        const body = await parseJsonBody(req);
+        const result = aiLocalModels.removeModel(body.modelId || searchParams.get("modelId") || "");
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, { ok: false, error: result.error });
+          return true;
+        }
+        sendJson(res, 200, result);
+        return true;
+      }
 
       // GET /api/platform/battlemaps — list Battlemap Library (items, categories, custom catalogs, sort options)
       if (routePath === "/api/platform/battlemaps" && req.method === "GET") {

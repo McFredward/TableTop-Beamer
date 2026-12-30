@@ -646,54 +646,71 @@ function initDashboardExtensionsHost() {
 
     const desiredIds = new Set();
     for (const ext of state.extensions) {
-      const aiSpec = ext?.settings?.ai;
-      if (!aiSpec?.id || !aiSpec?.module) continue;
-      desiredIds.add(aiSpec.id);
-      const prev = state.registeredAiTabs.get(aiSpec.id);
-      if (prev && prev.addonId === ext.id && prev.moduleUrl === aiSpec.module) continue;
-      if (prev) {
-        aiHub.unregisterAddonAiModule?.(aiSpec.id);
-      }
-      const ok = aiHub.registerAddonAiModule({
-        id: aiSpec.id,
-        addonId: ext.id,
-        boardId: ext.board?.id || ext.id,
-        title: aiSpec.title || `${ext.name || ext.id} AI`,
-        subtitle: aiSpec.subtitle || "",
-        scopeLabel: aiSpec.scopeLabel || "Cloud",
-        scopeKind: aiSpec.scopeKind || "cloud",
-        usesSharedModelAccess: aiSpec.usesSharedModelAccess !== false,
-        moduleUrl: aiSpec.module,
-        mount: async (panelEl, { registerProviderSlot } = {}) => {
-          const aiSdk = createAddonClientContext({
-            addonId: ext.id,
-            boardId: ext.board?.id || ext.id,
-            board: ext.board || null,
-            aiPanelHost: panelEl,
-            aiModuleId: aiSpec.id,
-            registerAiProviderSlot: registerProviderSlot,
-            localClient: state.localClient,
-            onSwitchBoard: (nextBoardId) => {
-              window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(nextBoardId, {
-                emitLiveContext: true,
-                reason: "addon-ai-switch-board",
-              });
-            },
-          });
-          const mod = await import(aiSpec.module);
-          let cleanup = null;
-          if (typeof mod?.mount === "function") {
-            const res = await mod.mount(aiSdk);
-            cleanup = typeof res === "function" ? res : (typeof res?.unmount === "function" ? () => res.unmount() : null);
-          }
-          return async () => {
-            try { await cleanup?.(); } catch {}
-            aiSdk.dispose();
-          };
-        },
-      });
-      if (ok) {
-        state.registeredAiTabs.set(aiSpec.id, { addonId: ext.id, moduleUrl: aiSpec.module });
+      const specs = Array.isArray(ext?.settings?.aiModules) && ext.settings.aiModules.length
+        ? ext.settings.aiModules
+        : (ext?.settings?.ai ? [ext.settings.ai] : []);
+      if (!specs.length) continue;
+
+      const extBoardIds = [
+        ...(Array.isArray(ext?.boards) ? ext.boards.map(b => b?.id).filter(Boolean) : []),
+        ...(ext?.board?.id ? [ext.board.id] : []),
+      ];
+      const aiGroup = ext?.settings?.aiGroup || null;
+      const groupId = aiGroup?.id || "addons";
+      const groupLabel = aiGroup?.label || "Add-ons";
+
+      for (const aiSpec of specs) {
+        if (!aiSpec?.id || !aiSpec?.module) continue;
+        desiredIds.add(aiSpec.id);
+        const prev = state.registeredAiTabs.get(aiSpec.id);
+        if (prev && prev.addonId === ext.id && prev.moduleUrl === aiSpec.module) continue;
+        if (prev) {
+          aiHub.unregisterAddonAiModule?.(aiSpec.id);
+        }
+        const ok = aiHub.registerAddonAiModule({
+          id: aiSpec.id,
+          addonId: ext.id,
+          boardId: ext.board?.id || extBoardIds[0] || ext.id,
+          boardIds: Array.isArray(aiSpec.boardIds) && aiSpec.boardIds.length ? aiSpec.boardIds : extBoardIds,
+          groupId,
+          groupLabel,
+          title: aiSpec.title || `${ext.name || ext.id} AI`,
+          subtitle: aiSpec.subtitle || "",
+          scopeLabel: aiSpec.scopeLabel || "Cloud",
+          scopeKind: aiSpec.scopeKind || "cloud",
+          usesSharedModelAccess: aiSpec.usesSharedModelAccess !== false,
+          moduleUrl: aiSpec.module,
+          mount: async (panelEl, { registerProviderSlot } = {}) => {
+            const aiSdk = createAddonClientContext({
+              addonId: ext.id,
+              boardId: ext.board?.id || extBoardIds[0] || ext.id,
+              board: ext.board || (Array.isArray(ext.boards) ? ext.boards[0] : null),
+              aiPanelHost: panelEl,
+              aiModuleId: aiSpec.id,
+              registerAiProviderSlot: registerProviderSlot,
+              localClient: state.localClient,
+              onSwitchBoard: (nextBoardId) => {
+                window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(nextBoardId, {
+                  emitLiveContext: true,
+                  reason: "addon-ai-switch-board",
+                });
+              },
+            });
+            const mod = await import(aiSpec.module);
+            let cleanup = null;
+            if (typeof mod?.mount === "function") {
+              const res = await mod.mount(aiSdk);
+              cleanup = typeof res === "function" ? res : (typeof res?.unmount === "function" ? () => res.unmount() : null);
+            }
+            return async () => {
+              try { await cleanup?.(); } catch {}
+              aiSdk.dispose();
+            };
+          },
+        });
+        if (ok) {
+          state.registeredAiTabs.set(aiSpec.id, { addonId: ext.id, moduleUrl: aiSpec.module });
+        }
       }
     }
 

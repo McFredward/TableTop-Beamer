@@ -67,10 +67,12 @@ function isBlockedFileName(fileName) {
 export function resolvePublicStaticFile(urlValue, routePath, {
   rootDir,
   battlemapsDir = null,
+  boardAssetsDir = null,
 } = {}) {
   if (!rootDir) return null;
   const resolvedRoot = path.resolve(rootDir);
   const resolvedBattlemaps = path.resolve(battlemapsDir || path.join(resolvedRoot, "config", "battlemaps"));
+  const resolvedBoardAssets = path.resolve(boardAssetsDir || path.join(resolvedRoot, "config", "boards", "assets"));
 
   const parsed = normalizeRequestPath(urlValue || routePath || "/");
   if (!parsed) return null;
@@ -106,7 +108,7 @@ export function resolvePublicStaticFile(urlValue, routePath, {
     { prefix: "/src/styles/", baseDir: path.join(resolvedRoot, "src", "styles") },
     { prefix: "/public/", baseDir: path.join(resolvedRoot, "public") },
     { prefix: "/resources/", baseDir: path.join(resolvedRoot, "resources") },
-    { prefix: "/config/boards/assets/", baseDir: path.join(resolvedRoot, "config", "boards", "assets") },
+    { prefix: "/config/boards/assets/", baseDir: resolvedBoardAssets },
     { prefix: "/config/battlemaps/", baseDir: resolvedBattlemaps },
   ];
 

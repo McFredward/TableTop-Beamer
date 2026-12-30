@@ -5873,6 +5873,71 @@ const api = {
 if (typeof window !== "undefined") {
   window.TT_BEAMER_PLATFORM_CONTROLS = api;
   const boot = () => {
+    // Dynamically inject Wargame DOM mounts so index.html stays 100% board-agnostic
+    if (!isOutputOrSsrPage()) {
+      if (!document.getElementById("ttb-addon-wargame-css")) {
+        const link = document.createElement("link");
+        link.id = "ttb-addon-wargame-css";
+        link.rel = "stylesheet";
+        link.href = "/extensions/wargame/addon-style.css";
+        document.head?.append(link);
+      }
+      const toolBtns = document.querySelector(".dashboard-tool-buttons");
+      let toolsBtn = document.getElementById("dashboard-platform-tools-button");
+      if (toolBtns && !toolsBtn) {
+        toolsBtn = document.createElement("button");
+        toolsBtn.id = "dashboard-platform-tools-button";
+        toolsBtn.className = "dashboard-tool-button";
+        toolsBtn.type = "button";
+        toolsBtn.setAttribute("aria-controls", "dashboard-platform-tools");
+        toolsBtn.setAttribute("aria-expanded", "false");
+        toolsBtn.hidden = true;
+        toolsBtn.innerHTML = '<svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17L17 4l3 3L7 20H4v-3zM14 7l3 3"/></svg><span>Tools</span><svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+        toolBtns.append(toolsBtn);
+      }
+      let toolsDrawer = document.getElementById("dashboard-platform-tools");
+      if (toolBtns && !toolsDrawer) {
+        toolsDrawer = document.createElement("div");
+        toolsDrawer.id = "dashboard-platform-tools";
+        toolsDrawer.className = "dashboard-tool-panel dashboard-platform-tools";
+        toolsDrawer.hidden = true;
+        toolBtns.after(toolsDrawer);
+      }
+      if (toolsBtn && toolsDrawer) {
+        window.TT_BEAMER_DASHBOARD_TOOLS?.registerDisclosure?.(toolsBtn, toolsDrawer);
+      }
+      if (!document.getElementById("dashboard-modular-tools-dock")) {
+        const addonHost = document.getElementById("dashboard-addon-host");
+        const quickPanel = document.getElementById("quick-mode-panel");
+        const anchor = addonHost || quickPanel;
+        if (anchor) {
+          const dock = document.createElement("section");
+          dock.id = "dashboard-modular-tools-dock";
+          dock.className = "panel dashboard-only dashboard-modular-tools-dock modular-panel-hidden";
+          dock.dataset.view = "dashboard";
+          dock.dataset.dashboardZone = "trigger";
+          dock.hidden = true;
+          anchor.before(dock);
+        }
+      }
+      if (!document.getElementById("platform-settings-panel")) {
+        const globalAnimPanel = document.getElementById("global-animation-panel");
+        if (globalAnimPanel) {
+          const sec = document.createElement("section");
+          sec.id = "platform-settings-panel";
+          sec.className = "panel settings-only view-hidden";
+          sec.dataset.view = "settings";
+          sec.dataset.settingsTab = "board";
+          sec.hidden = true;
+          sec.innerHTML = '<h2>Optional features (this board)</h2><p class="settings-hint">Every board shares the same modular features — turn on only what this board needs.</p><div id="platform-settings-body"></div>';
+          globalAnimPanel.after(sec);
+          if (document.getElementById("control-panel")?.dataset?.activeView === "settings") {
+            window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.();
+          }
+        }
+      }
+    }
+
     window.TT_BEAMER_DASHBOARD_UNDO?.setDeleteHandler?.(deleteSelectedObject);
     window.TT_BEAMER_DASHBOARD_UNDO?.subscribe?.(() => patchDashboardDynamicState());
 

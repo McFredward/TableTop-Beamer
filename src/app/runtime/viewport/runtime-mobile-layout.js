@@ -102,7 +102,7 @@
     const state = ctx.state;
     ensurePrimaryNavigationVisible();
     const mobilePortrait = isMobilePortraitViewport();
-    for (const entry of ctx.dashboardZoneGroups) {
+    for (const entry of document.querySelectorAll("[data-dashboard-zone]")) {
       const zone = entry.dataset.dashboardZone;
       const shouldHide = mobilePortrait && zone && zone !== state.dashboardZone;
       entry.classList.toggle("dashboard-zone-hidden", shouldHide);
