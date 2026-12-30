@@ -145,6 +145,7 @@
   }
 
   const WARGAME_DISABLED_SETTINGS_TABS = new Set(["rooms", "areas", "objects"]);
+  const NO_BOARDS_DISABLED_SETTINGS_TABS = new Set(["rooms", "areas", "objects", "animations"]);
 
   function getActiveBoardObject() {
     const state = ctx.state;
@@ -159,6 +160,7 @@
     const state = ctx.state;
     const boardId = String(state?.selectedBoard || document.getElementById("board-select")?.value || "").trim();
     const boardObj = getActiveBoardObject();
+    if (!boardObj) return false;
     const cat = String(boardObj?.platform?.gameCategory || boardObj?.gameCategory || "").trim().toLowerCase();
     const addonBoard = boardObj?.platform?.addon?.board;
     if (addonBoard && (addonBoard.showPlatformFeatures === true || addonBoard.hideWargameDock === false)) return true;
@@ -170,6 +172,13 @@
   }
 
   function getModeDisabledSettingsTabs() {
+    const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : (Array.isArray(ctx.state?.boards) ? ctx.state.boards : []);
+    if (document.body?.dataset?.noBoards === "1" || (Array.isArray(boards) && boards.length === 0)) {
+      return {
+        tabs: NO_BOARDS_DISABLED_SETTINGS_TABS,
+        reason: "Install an add-on or create a board first",
+      };
+    }
     const boardObj = getActiveBoardObject();
     const cat = String(boardObj?.platform?.gameCategory || "").trim().toLowerCase();
     if (cat === "addon" || boardObj?.addonId) {

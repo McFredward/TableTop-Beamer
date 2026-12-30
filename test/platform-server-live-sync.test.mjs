@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import net from "node:net";
 import path from "node:path";
@@ -185,6 +185,27 @@ function connectWs(port, wsPath, origin) {
 
 test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and syncs Player A & B over live WebSocket", async () => {
   const tempDir = mkdtempSync(path.join(tmpdir(), "ttb-live-platform-"));
+  // Seed a stale legacy wargame.json override (like an upgrading v2.3 user has on disk)
+  // to prove Core hides orphaned add-on board overrides until the add-on is installed,
+  // without deleting the saved user customization file.
+  const staleWargamePath = path.join(tempDir, "boards", "wargame.json");
+  mkdirSync(path.dirname(staleWargamePath), { recursive: true });
+  writeFileSync(staleWargamePath, JSON.stringify({
+    schema: "tt-beamer.board-import.v1",
+    board: {
+      schema: "tt-beamer.board.v2",
+      boardId: "wargame",
+      metadata: {
+        name: "Wargame / RPG",
+        imageSrc: "/config/boards/assets/wargame-surface.svg",
+        source: "builtin-wargame",
+        builtin: true,
+        exportable: false,
+      },
+      roomCatalog: [],
+      platform: { schema: "tt-beamer.platform.v1", gameCategory: "wargame" },
+    },
+  }), "utf8");
   const port = await findFreePort(5210);
   const srv = await spawnRealServer(port, tempDir);
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -218,7 +239,10 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(r.status, 200, `Asset ${asset} must return HTTP 200`);
     }
 
-    // 2. Verify /api/platform/catalog & /api/platform/extensions work live on a clean 0-addon Core server
+    // 2. Verify /api/boards, /api/platform/catalog & /api/platform/extensions on a clean 0-addon Core server
+    const boardsRes = await (await fetch(`${baseUrl}/api/boards`)).json();
+    assert.equal(Array.isArray(boardsRes.boards) ? boardsRes.boards.length : -1, 0, "Stale orphaned config/boards/wargame.json must NOT appear as a hardcoded board when Wargame add-on is uninstalled");
+    assert.equal(existsSync(staleWargamePath), true, "Orphaned add-on override JSON must be preserved on disk for reinstall");
     const cat = await (await fetch(`${baseUrl}/api/platform/catalog`)).json();
     assert.equal(cat.ok, true);
     const exts = await (await fetch(`${baseUrl}/api/platform/extensions`)).json();
@@ -335,7 +359,11 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
     try {
       const page = await browser.newPage();
       const pageErrors = [];
+      const consoleErrors = [];
+      const failedRequests = [];
       page.on("pageerror", err => pageErrors.push(err.message));
+      page.on("console", msg => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+      page.on("response", res => { if (res.status() >= 400 && !res.url().includes("favicon")) failedRequests.push(`${res.status()} ${res.url()}`); });
       await page.setViewport({ width: 1280, height: 800 });
       await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
       await page.waitForFunction(
@@ -356,14 +384,42 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         return Boolean(empty && !empty.hidden && loadingHidden);
       }, { timeout: 8000 });
 
-      const coreState = await page.evaluate(() => ({
-        emptyVisible: document.getElementById("board-empty-state")?.hidden === false,
-        hasBrowseAddonsCta: Boolean(document.getElementById("empty-state-open-addons")),
-        hasNewBoardCta: Boolean(document.getElementById("empty-state-new-board")),
-        hasWizardTrigger: Boolean(document.getElementById("new-board-wizard-open")),
-        hasWizardDialog: Boolean(document.getElementById("new-board-wizard-dialog")),
-      }));
+      const coreState = await page.evaluate(() => {
+        const isShown = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el || el.hidden) return false;
+          const cs = getComputedStyle(el);
+          return cs.display !== "none" && cs.visibility !== "hidden" && el.getBoundingClientRect().height > 0;
+        };
+        const openAddonsBtn = document.getElementById("empty-state-open-addons");
+        const openAddonsRadius = openAddonsBtn ? parseFloat(getComputedStyle(openAddonsBtn).borderTopLeftRadius) : 999;
+        return {
+          noBoardsAttr: document.body.dataset.noBoards,
+          emptyVisible: document.getElementById("board-empty-state")?.hidden === false,
+          sidebarGetStartedVisible: isShown("#dashboard-no-boards-panel"),
+          quickModeVisible: isShown("#quick-mode-panel"),
+          roomAnimVisible: isShown("#room-animation-panel"),
+          insideGlobalVisible: isShown("#inside-global-panel"),
+          outsideGlobalVisible: isShown("#outside-global-panel"),
+          runningOverviewVisible: isShown("#running-overview-panel"),
+          openAddonsRadius,
+          hasBrowseAddonsCta: Boolean(openAddonsBtn),
+          hasNewBoardCta: Boolean(document.getElementById("empty-state-new-board")),
+          hasWizardTrigger: Boolean(document.getElementById("new-board-wizard-open")),
+          hasWizardDialog: Boolean(document.getElementById("new-board-wizard-dialog")),
+          disabledSettingsTabs: ["rooms", "areas", "objects", "animations"].map(id => Boolean(document.getElementById(`settings-subtab-${id}`)?.disabled)),
+        };
+      });
+      assert.equal(coreState.noBoardsAttr, "1", "Body must mark data-no-boards=1 when 0 boards exist");
       assert.equal(coreState.emptyVisible, true, "0-board empty state must be visible when no boards or add-ons are installed");
+      assert.equal(coreState.sidebarGetStartedVisible, true, "0-board sidebar must show clean Get started card");
+      assert.equal(coreState.quickModeVisible, false, "Tap action panel must be hidden when 0 boards are installed");
+      assert.equal(coreState.roomAnimVisible, false, "Room animation panel must be hidden when 0 boards are installed");
+      assert.equal(coreState.insideGlobalVisible, false, "Inside global animations panel must be hidden when 0 boards are installed");
+      assert.equal(coreState.outsideGlobalVisible, false, "Outside global animations panel must be hidden when 0 boards are installed");
+      assert.equal(coreState.runningOverviewVisible, false, "Active animations panel must be hidden when 0 boards are installed");
+      assert.ok(coreState.openAddonsRadius <= 12, `Empty-state CTA must use crisp rounded rect (<=12px), not pill; got ${coreState.openAddonsRadius}px`);
+      assert.deepEqual(coreState.disabledSettingsTabs, [true, true, true, true], "Rooms, Play areas, Objects, and Animations tabs must be disabled when 0 boards exist");
       assert.equal(coreState.hasBrowseAddonsCta, true, "Empty state must offer Browse Add-ons CTA");
       assert.equal(coreState.hasNewBoardCta, true, "Empty state must offer + New board CTA");
       assert.equal(coreState.hasWizardTrigger, true, "Settings -> Board must expose + New board wizard button");
@@ -522,11 +578,15 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const localSubmitDisabled = Boolean(document.getElementById("as-custom-local-submit")?.disabled);
         const customPaneVisible = !modal.querySelector(".as-custom-pane")?.hidden;
 
-        // Close via × button
+        // Close via × button (and verify user stays on Dashboard, not stranded in Settings)
         document.getElementById("as-close-btn")?.click();
         const closedAfterClick = modal.hidden === true;
+        const stayedOnDashboard = document.getElementById("open-dashboard-view")?.classList.contains("active") === true;
 
-        // Clicking Settings -> Add-ons "+ Add custom" must open Store modal on custom tab WITHOUT opening legacy #addon-custom-dialog
+        // Open Settings -> Add-ons, close the auto-opened modal, and verify "+ Add custom" opens Store modal on custom tab WITHOUT legacy #addon-custom-dialog
+        document.getElementById("open-settings-view")?.click();
+        document.getElementById("settings-subtab-addons")?.click();
+        document.getElementById("as-close-btn")?.click();
         document.getElementById("addon-open-custom-btn")?.click();
         const openedCustomViaBtn = modal.hidden === false && !modal.querySelector(".as-custom-pane")?.hidden;
         const legacyCustomDialogOpen = Boolean(document.getElementById("addon-custom-dialog")?.open);
@@ -560,6 +620,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           localSubmitDisabled,
           customPaneVisible,
           closedAfterClick,
+          stayedOnDashboard,
           openedCustomViaBtn,
           legacyCustomDialogOpen,
         };
@@ -592,6 +653,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(storeCheck.localSubmitDisabled, true, "Local Git folder submit must stay disabled until a Git repo branch is read");
       assert.equal(storeCheck.customPaneVisible, true);
       assert.equal(storeCheck.closedAfterClick, true, "Clicking close button must hide Store modal");
+      assert.equal(storeCheck.stayedOnDashboard, true, "Opening & closing Store from Dashboard empty state must keep user on Dashboard");
       assert.equal(storeCheck.openedCustomViaBtn, true, "Clicking + Add custom must open Store modal directly on Add Custom tab");
       assert.equal(storeCheck.legacyCustomDialogOpen, false, "Legacy #addon-custom-dialog must NOT open alongside Store modal");
       assert.equal(closedAfterEscape, true, "Pressing Escape must close Store modal");
@@ -614,6 +676,8 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       });
 
       assert.equal(pageErrors.length, 0, `Unexpected browser page errors: ${pageErrors.join("; ")}`);
+      assert.equal(failedRequests.length, 0, `Unexpected HTTP >=400 requests on 0-board boot: ${failedRequests.join("; ")}`);
+      assert.equal(consoleErrors.length, 0, `Unexpected console errors on 0-board boot: ${consoleErrors.join("; ")}`);
       assert.ok(occlusionCheck.projCount >= 1, "3D occlusion must compute projector shadow polygon");
       assert.ok(occlusionCheck.camCount >= 1, "3D occlusion must compute camera blind-spot polygon");
       assert.ok(occlusionCheck.losCount >= 1, "3D occlusion must compute line-of-sight blocker");

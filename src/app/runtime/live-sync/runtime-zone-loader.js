@@ -276,6 +276,19 @@
     const state = ctx.state;
     ctx.boardSelect.replaceChildren();
     const BOARDS = ctx.getBoards();
+    if (BOARDS.length === 0) {
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = "No boards installed";
+      placeholder.disabled = true;
+      placeholder.selected = true;
+      ctx.boardSelect.append(placeholder);
+      ctx.boardSelect.disabled = true;
+      state.boardId = "";
+      syncBoardEmptyState(true);
+      return;
+    }
+    ctx.boardSelect.disabled = false;
     for (const board of BOARDS) {
       const option = document.createElement("option");
       option.value = board.id;
@@ -286,14 +299,19 @@
       state.boardId = BOARDS[0]?.id ?? "";
     }
     ctx.boardSelect.value = state.boardId;
-    syncBoardEmptyState(BOARDS.length === 0);
+    syncBoardEmptyState(false);
   }
 
   // Toggle the in-stage empty-state placeholder + hide the existing
   // board image when no boards are loaded. Also disables the delete
   // button so the user can't try to delete what isn't there.
   function syncBoardEmptyState(isEmpty) {
+    if (document.body) {
+      if (isEmpty) document.body.dataset.noBoards = "1";
+      else delete document.body.dataset.noBoards;
+    }
     const empty = document.querySelector("#board-empty-state");
+    const settingsStoreBtn = document.querySelector("#settings-empty-open-addons");
     const img = document.querySelector("#board-image");
     const overlay = document.querySelector("#room-overlay");
     const deleteBtn = document.querySelector("#board-delete-current");
@@ -302,6 +320,9 @@
     if (empty) {
       if (isEmpty) empty.removeAttribute("hidden");
       else empty.setAttribute("hidden", "");
+    }
+    if (settingsStoreBtn) {
+      settingsStoreBtn.hidden = !isEmpty;
     }
     if (img) {
       img.style.visibility = isEmpty ? "hidden" : "";
@@ -321,9 +342,10 @@
     if (deleteBtn) {
       const activeBoard = ctx.getBoard?.(ctx.state?.boardId);
       const isProtectedBoard = Boolean(activeBoard?.builtin || activeBoard?.deletable === false || activeBoard?.exportable === false);
-      deleteBtn.hidden = isProtectedBoard;
+      deleteBtn.hidden = isEmpty || isProtectedBoard;
       deleteBtn.disabled = isEmpty || isProtectedBoard;
     }
+    try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
     try { window.TT_BEAMER_STAGE_FULLSCREEN?.render?.(); } catch {}
   }
 

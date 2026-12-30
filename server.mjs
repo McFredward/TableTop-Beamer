@@ -4741,6 +4741,23 @@ async function pathExists(p) {
   }
 }
 
+function isOrphanedAddonOverride(board) {
+  if (!board || typeof board !== "object" || !board.boardId) return false;
+  const meta = board.metadata || {};
+  const src = typeof meta.source === "string" ? meta.source.trim().toLowerCase() : "";
+  const isAddonOrigin = Boolean(
+    meta.builtin === true
+    || meta.builtinAddonId
+    || meta.addonId
+    || src === "addon"
+    || src.startsWith("builtin-")
+  );
+  if (!isAddonOrigin) return false;
+  const providedByBuiltin = builtinAddons?.hasBoard?.(board.boardId) ?? false;
+  const providedByExt = Boolean(platformExtensionHost?.getExtensionBoard?.(board.boardId));
+  return !providedByBuiltin && !providedByExt;
+}
+
 function mergeAddonMetadataIntoStoredBoard(board) {
   if (!board || typeof board !== "object" || !board.boardId) return board;
   const extBoard = platformExtensionHost?.getExtensionBoard?.(board.boardId) ?? null;
@@ -4791,7 +4808,11 @@ async function loadCanonicalBoardsFromStorage() {
     try {
       const raw = await readFile(filePath, "utf8");
       const payload = JSON.parse(raw);
-      const normalized = normalizeBoardDefinition(payload?.board ?? payload, {
+      const rawBoard = payload?.board ?? payload;
+      if (isOrphanedAddonOverride(rawBoard)) {
+        continue;
+      }
+      const normalized = normalizeBoardDefinition(rawBoard, {
         source: "catalog-storage",
         allowEmptyRoomCatalog: true,
       });
@@ -4929,6 +4950,11 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
       const extBoard = platformExtensionHost.getExtensionBoard?.(boardId);
       if (extBoard?.platform?.addon?.board?.editable) {
         seedBoard = structuredClone(extBoard);
+        seedBoard.metadata = {
+          ...(seedBoard.metadata ?? {}),
+          source: "addon",
+          ...(extBoard.metadata?.addonId ? { addonId: extBoard.metadata.addonId } : {}),
+        };
         if (seedBoard.platform?.addon) {
           delete seedBoard.platform.addon;
           if (Object.keys(seedBoard.platform).length === 0) delete seedBoard.platform;
@@ -8514,7 +8540,9 @@ function readConfiguredBoard(boardId) {
     const safeFileName = sanitizeBoardFileName(boardId);
     if (!safeFileName) return null;
     const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
-    return mergeAddonMetadataIntoStoredBoard(outer?.board ?? outer);
+    const inner = outer?.board ?? outer;
+    if (isOrphanedAddonOverride(inner)) return null;
+    return mergeAddonMetadataIntoStoredBoard(inner);
   } catch {
     const builtinBoard = builtinAddons?.getBoard?.(boardId) ?? readBuiltinBoardPackageSync(ROOT_DIR, boardId);
     if (builtinBoard) return builtinBoard;
@@ -8611,7 +8639,9 @@ try {
       const entries = readdirSync(BOARD_STORAGE_DIR, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.startsWith(".")) continue;
-        activeBoardId = entry.name.replace(/\.json$/, "");
+        const candidateId = entry.name.replace(/\.json$/, "");
+        if (!readConfiguredBoard(candidateId)) continue;
+        activeBoardId = candidateId;
         break;
       }
     } catch { /* dir missing — fall back to built-in add-ons */ }

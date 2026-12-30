@@ -6787,3 +6787,157 @@ body[data-addon-hide-room-labels="1"] .room-zone-label {
     gap: 10px;
   }
 }
+
+/* =========================================================================
+   0-Board / 0-Add-on Clean Empty State (Dashboard, Settings, AI Features)
+   ========================================================================= */
+
+body[data-no-boards="1"] #quick-mode-panel,
+body[data-no-boards="1"] #room-animation-panel,
+body[data-no-boards="1"] #inside-global-panel,
+body[data-no-boards="1"] #outside-global-panel,
+body[data-no-boards="1"] #running-overview-panel,
+body[data-no-boards="1"] #cluster-pads-panel,
+body[data-no-boards="1"] #dashboard-addon-host,
+body[data-no-boards="1"] #camera-automation-switch,
+body[data-no-boards="1"] #platform-live-camera-switch,
+body[data-no-boards="1"] #addon-top-switch,
+body[data-no-boards="1"] .dashboard-sticky-shell,
+body[data-no-boards="1"] .settings-handle-controls,
+body[data-no-boards="1"] .settings-canvas,
+body[data-no-boards="1"] .bundle-share-panel,
+body[data-no-boards="1"] #global-animation-panel .board-status-row,
+body[data-no-boards="1"] #global-animation-panel label[for="board-codec-select"],
+body[data-no-boards="1"] #board-delete-current,
+body[data-no-boards="1"] #align-mode-button,
+body[data-no-boards="1"] #auto-calibration-start,
+body[data-no-boards="1"] footer.hint {
+  display: none !important;
+}
+
+body:not([data-no-boards="1"]) #dashboard-no-boards-panel,
+#dashboard-no-boards-panel.view-hidden {
+  display: none !important;
+}
+
+.dir-obsidian .board-empty-state {
+  padding: 24px;
+}
+
+.dir-obsidian .board-empty-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 460px;
+  padding: 32px 34px;
+  border-radius: var(--rd-r-lg, 14px);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24);
+  pointer-events: auto;
+}
+
+.dir-obsidian-light .board-empty-state-card {
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+}
+
+.dir-obsidian .board-empty-state-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: var(--rd-r-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 32%, var(--c-border-str));
+  background: var(--c-accent-bg);
+  color: var(--c-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+  opacity: 1;
+}
+
+.dir-obsidian .board-empty-state-title {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--c-text);
+  letter-spacing: -0.01em;
+}
+
+.dir-obsidian .board-empty-state-body {
+  margin: 0;
+  max-width: 390px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--c-text-2);
+}
+
+.dir-obsidian .board-empty-state-body strong {
+  color: var(--c-text);
+  font-weight: 650;
+}
+
+.dir-obsidian .board-empty-state-actions {
+  margin-top: 20px;
+  gap: 10px;
+}
+
+.dir-obsidian .no-boards-sidebar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dir-obsidian .no-boards-sidebar-actions button {
+  width: 100%;
+}
+
+.dir-obsidian #global-animation-panel .board-create-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dir-obsidian :is(#board-empty-state, #dashboard-no-boards-panel, #ai-settings-empty-state, #global-animation-panel .board-create-row) button.rd-btn,
+.dir-obsidian button#ai-page-back.rd-btn {
+  min-height: 36px;
+  height: auto;
+  padding: 7px 16px;
+  border-radius: var(--rd-r-sm);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.dir-obsidian :is(#board-empty-state, #dashboard-no-boards-panel, #ai-settings-empty-state, #global-animation-panel .board-create-row) button.rd-btn-primary {
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border: 1px solid transparent;
+}
+
+.dir-obsidian :is(#board-empty-state, #dashboard-no-boards-panel, #ai-settings-empty-state, #global-animation-panel .board-create-row) button.rd-btn-ghost,
+.dir-obsidian button#ai-page-back.rd-btn-ghost {
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  border: 1px solid var(--c-border-str);
+}
+
+@media (hover: hover) {
+  .dir-obsidian :is(#board-empty-state, #dashboard-no-boards-panel, #ai-settings-empty-state, #global-animation-panel .board-create-row) button.rd-btn-primary:hover:not(:disabled) {
+    background: var(--c-accent);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+    filter: brightness(1.06);
+  }
+
+  .dir-obsidian :is(#board-empty-state, #dashboard-no-boards-panel, #ai-settings-empty-state, #global-animation-panel .board-create-row) button.rd-btn-ghost:hover:not(:disabled),
+  .dir-obsidian button#ai-page-back.rd-btn-ghost:hover:not(:disabled) {
+    background: var(--c-surface-3, var(--c-surface-2));
+    color: var(--c-text);
+    border-color: var(--c-accent);
+  }
+}

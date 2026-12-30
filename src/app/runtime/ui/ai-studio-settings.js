@@ -351,6 +351,10 @@ function bootAiStudioSettings() {
   document.getElementById("ai-page-back")?.addEventListener("click", () => closeAiPage());
   document.getElementById("ai-empty-browse-addons")?.addEventListener("click", () => {
     closeAiPage({ skipReturn: true });
+    if (typeof window.TT_BEAMER_EXTENSIONS_UI?.openStore === "function") {
+      window.TT_BEAMER_EXTENSIONS_UI.openStore({ tab: "store" });
+      return;
+    }
     document.getElementById("open-settings-view")?.click();
     document.getElementById("settings-subtab-addons")?.click();
   });

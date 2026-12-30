@@ -404,12 +404,23 @@ export function registerOptionalFeaturesProvider(provider) {
   };
 }
 
+function openAddonStoreEntry() {
+  if (typeof window.TT_BEAMER_EXTENSIONS_UI?.openStore === "function") {
+    window.TT_BEAMER_EXTENSIONS_UI.openStore({ tab: "store" });
+    return;
+  }
+  document.getElementById("open-settings-view")?.click();
+  document.getElementById("settings-subtab-addons")?.click();
+}
+
 function wireEmptyStateButtons() {
-  document.getElementById("empty-state-open-addons")?.addEventListener("click", () => {
-    document.getElementById("open-settings-view")?.click();
-    document.getElementById("settings-subtab-addons")?.click();
-  });
+  document.getElementById("empty-state-open-addons")?.addEventListener("click", openAddonStoreEntry);
+  document.getElementById("sidebar-empty-open-addons")?.addEventListener("click", openAddonStoreEntry);
+  document.getElementById("settings-empty-open-addons")?.addEventListener("click", openAddonStoreEntry);
   document.getElementById("empty-state-new-board")?.addEventListener("click", () => {
+    openNewBoardWizard();
+  });
+  document.getElementById("sidebar-empty-new-board")?.addEventListener("click", () => {
     openNewBoardWizard();
   });
 }

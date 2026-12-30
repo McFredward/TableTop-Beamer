@@ -746,6 +746,9 @@
   }
 
   function warmRoomGifAssets({ reason = "runtime" } = {}) {
+    if (typeof ctx.getBoards === "function" && ctx.getBoards().length === 0) {
+      return;
+    }
     for (const assetPath of Object.values(ctx.ROOM_GIF_ANIMATION_ASSETS)) {
       warmGifAssetPath(assetPath, { reason });
     }

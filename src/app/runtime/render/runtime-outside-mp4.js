@@ -251,6 +251,8 @@
   }
 
   function prewarmBoardOutsideMp4Asset(boardId) {
+    if (!boardId) return;
+    if (typeof ctx.getBoards === "function" && ctx.getBoards().length === 0) return;
     const definition = ctx.getSelectedOutsideAnimationDefinition(boardId);
     if (!definition || definition.assetType !== "mp4") {
       return;

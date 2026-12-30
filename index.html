@@ -86,19 +86,21 @@
         <!-- Empty-state when no boards exist (fresh install or after deleting the last board).
              Shown by the zone-loader when BOARDS is empty; hidden otherwise. -->
         <div id="board-empty-state" class="board-empty-state" hidden>
-          <div class="board-empty-state-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="2"/>
-              <path d="M9 4v16M15 4v16M3 10h18M3 15h18"/>
-            </svg>
-          </div>
-          <h2 class="board-empty-state-title">No boards installed yet</h2>
-          <p class="board-empty-state-body">
-            Install a ready-made board from <strong>Settings → Add-ons</strong> or create your own from a board image or <strong>.zip</strong> package.
-          </p>
-          <div class="board-empty-state-actions">
-            <button id="empty-state-open-addons" type="button" class="rd-btn rd-btn-primary">Browse Add-ons</button>
-            <button id="empty-state-new-board" type="button" class="rd-btn rd-btn-ghost">+ New board</button>
+          <div class="board-empty-state-card">
+            <div class="board-empty-state-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <path d="M9 4v16M15 4v16M3 10h18M3 15h18"/>
+              </svg>
+            </div>
+            <h2 class="board-empty-state-title">No boards installed yet</h2>
+            <p class="board-empty-state-body">
+              Install ready-made boards and game modes from the <strong>Add-on Store</strong>, or create your own from a board image or <strong>.zip</strong> package.
+            </p>
+            <div class="board-empty-state-actions">
+              <button id="empty-state-open-addons" type="button" class="rd-btn rd-btn-primary">Open Add-on Store</button>
+              <button id="empty-state-new-board" type="button" class="rd-btn rd-btn-ghost">+ New board</button>
+            </div>
           </div>
         </div>
         <canvas id="fx-canvas" aria-hidden="true"></canvas>
@@ -314,6 +316,18 @@
       <section id="dashboard-addon-host" class="dashboard-only dashboard-addon-host modular-panel-hidden"
         data-view="dashboard" data-dashboard-zone="trigger" aria-label="Add-on controls" hidden></section>
 
+      <section id="dashboard-no-boards-panel" class="panel dashboard-only dashboard-no-boards-panel"
+        data-view="dashboard">
+        <h2>Get started</h2>
+        <p class="settings-hint">
+          No boards are installed yet. Open the Add-on Store to install official boards and game modes, or create a custom board.
+        </p>
+        <div class="no-boards-sidebar-actions">
+          <button id="sidebar-empty-open-addons" type="button" class="rd-btn rd-btn-primary">Open Add-on Store</button>
+          <button id="sidebar-empty-new-board" type="button" class="rd-btn rd-btn-ghost">+ New board</button>
+        </div>
+      </section>
+
       <section id="quick-mode-panel" class="panel dashboard-only" data-view="dashboard"
         data-dashboard-zone="trigger">
         <h2>Tap action</h2>
@@ -493,6 +507,8 @@
         <div class="board-create-row">
           <button id="new-board-wizard-open" type="button" class="rd-btn rd-btn-primary board-new-btn"
             aria-haspopup="dialog">+ New board</button>
+          <button id="settings-empty-open-addons" type="button" class="rd-btn rd-btn-ghost board-open-store-btn"
+            hidden>Open Add-on Store</button>
         </div>
         <!-- Phase 28 h4: contextual hint shown directly under the disabled
              dropdown when /output/ has unsaved align-mode changes. Populated
@@ -1224,9 +1240,9 @@
       <nav id="ai-module-tabs" class="ai-module-hub" role="tablist" aria-label="AI features by add-on" hidden></nav>
       <section id="ai-settings-empty-state" class="ai-page-panel">
         <h2 class="ai-page-panel-title">No AI add-ons installed</h2>
-        <p class="settings-hint">Install an add-on that includes AI features (such as piece recognition, an AI opponent, or local map tools) under Settings → Add-ons to configure it here.</p>
+        <p class="settings-hint">Install an add-on that includes AI features (such as piece recognition, an AI opponent, or local map tools) from the Add-on Store to configure it here.</p>
         <div class="board-empty-state-actions" style="justify-content:flex-start">
-          <button id="ai-empty-browse-addons" type="button" class="rd-btn rd-btn-primary">Browse Add-ons</button>
+          <button id="ai-empty-browse-addons" type="button" class="rd-btn rd-btn-primary">Open Add-on Store</button>
         </div>
       </section>
     </main>

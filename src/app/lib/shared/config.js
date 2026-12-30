@@ -37,7 +37,6 @@
   const ROOM_GIF_ANIMATION_ASSETS = {
     kaputt: toRootAssetPath("resources/animations/malfunction.gif"),
     fire: toRootAssetPath("resources/animations/fire.gif"),
-    slime: toRootAssetPath("resources/animations/slime.gif"),
   };
 
   const ROOM_GLOBAL_EQUIVALENT_MAP = {
@@ -71,8 +70,8 @@
       {
         id: "slime",
         name: "Slime",
-        assetType: "gif",
-        assetRef: toRootAssetPath("resources/animations/slime.gif"),
+        assetType: "coded",
+        assetRef: "special-slime",
       },
       {
         id: "scanning",
@@ -214,23 +213,12 @@
         direction: "forward",
         soundEnabled: false,
       },
-      {
-        id: "outside-sandstorm",
-        name: "Outside Sandstorm",
-        assetType: "mp4",
-        assetRef: toRootAssetPath("resources/animations/sandstorm.mp4"),
-        intensity: 0.9,
-        speed: 1,
-        mode: "standard",
-        direction: "forward",
-        soundEnabled: false,
-      },
     ];
   }
 
   const OUTSIDE_FX_DEFAULT = {
     enabled: false,
-    selectedAnimationId: "outside-sandstorm",
+    selectedAnimationId: "outside-space",
     animations: createDefaultOutsideAnimationDefinitions(),
   };
 

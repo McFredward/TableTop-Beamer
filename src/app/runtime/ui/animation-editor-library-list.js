@@ -471,6 +471,11 @@
     const nav = ctx.animEditorScopeTabs;
     if (!nav) return;
     const isWargame = isEditorBoardWargame();
+    const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : [];
+    const hasAnyWargameBoard = isWargame || (Array.isArray(boards) && boards.some(b => {
+      const c = String(b?.platform?.gameCategory || b?.gameCategory || "").trim().toLowerCase();
+      return c === "wargame" || c === "rpg";
+    }));
     if (isWargame && state.scope !== "brush") {
       state.scope = "brush";
     } else if (!isWargame && state.scope === "brush") {
@@ -478,6 +483,7 @@
     }
     for (const btn of nav.querySelectorAll("button[data-anim-scope]")) {
       const sc = btn.dataset.animScope;
+      btn.hidden = sc === "brush" && !hasAnyWargameBoard;
       const isModeDisabled = isWargame ? (sc !== "brush") : (sc === "brush");
       const isActive = !isModeDisabled && sc === state.scope;
       btn.disabled = isModeDisabled;
