@@ -2346,9 +2346,11 @@ button.danger.is-armed {
   display: none !important;
 }
 .board-empty-state-icon {
-  font-size: 3rem;
-  margin-bottom: 0.5rem;
-  opacity: 0.55;
+  display: inline-flex;
+  justify-content: center;
+  margin-bottom: 0.65rem;
+  color: var(--muted);
+  opacity: 0.65;
 }
 .board-empty-state-title {
   margin: 0 0 0.4rem 0;
@@ -2367,6 +2369,14 @@ button.danger.is-armed {
 .board-empty-state-body strong {
   color: rgba(146, 222, 207, 0.95);
   font-weight: 600;
+}
+.board-empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-top: 1.1rem;
+  pointer-events: auto;
 }
 
 /* --- Phase 27: Align-mode toolbar (B3 + B4) ------------------------------ */

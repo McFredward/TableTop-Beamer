@@ -297,6 +297,8 @@
     const img = document.querySelector("#board-image");
     const overlay = document.querySelector("#room-overlay");
     const deleteBtn = document.querySelector("#board-delete-current");
+    const topbarLabel = document.querySelector("#topbar-board-label");
+    const loadingOverlay = document.querySelector("#loading-overlay");
     if (empty) {
       if (isEmpty) empty.removeAttribute("hidden");
       else empty.setAttribute("hidden", "");
@@ -307,12 +309,22 @@
     if (overlay) {
       overlay.style.visibility = isEmpty ? "hidden" : "";
     }
+    if (isEmpty) {
+      if (topbarLabel) topbarLabel.textContent = "No boards installed";
+      if (ctx?.boardStatus) ctx.boardStatus.textContent = "Active board: none";
+      if (ctx?.state?._loading) ctx.state._loading.dismissed = true;
+      if (loadingOverlay && !loadingOverlay.classList.contains("is-hidden")) {
+        loadingOverlay.classList.add("is-hidden");
+        loadingOverlay.addEventListener("transitionend", () => loadingOverlay.remove(), { once: true });
+      }
+    }
     if (deleteBtn) {
       const activeBoard = ctx.getBoard?.(ctx.state?.boardId);
       const isProtectedBoard = Boolean(activeBoard?.builtin || activeBoard?.deletable === false || activeBoard?.exportable === false);
       deleteBtn.hidden = isProtectedBoard;
       deleteBtn.disabled = isEmpty || isProtectedBoard;
     }
+    try { window.TT_BEAMER_STAGE_FULLSCREEN?.render?.(); } catch {}
   }
 
   // Delete an imported board on the server, then drop it from the

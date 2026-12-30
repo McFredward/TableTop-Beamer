@@ -83,15 +83,23 @@
         </div>
         <img id="board-image" alt="Board" draggable="false" />
         <canvas id="dashboard-live-camera-canvas" class="dashboard-live-camera-canvas" aria-hidden="true" hidden></canvas>
-        <!-- Empty-state when no boards exist (after deleting the last one).
+        <!-- Empty-state when no boards exist (fresh install or after deleting the last board).
              Shown by the zone-loader when BOARDS is empty; hidden otherwise. -->
         <div id="board-empty-state" class="board-empty-state" hidden>
-          <div class="board-empty-state-icon" aria-hidden="true">📋</div>
-          <h2 class="board-empty-state-title">No board loaded</h2>
+          <div class="board-empty-state-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <path d="M9 4v16M15 4v16M3 10h18M3 15h18"/>
+            </svg>
+          </div>
+          <h2 class="board-empty-state-title">No boards installed yet</h2>
           <p class="board-empty-state-body">
-            Open <strong>Settings → Share a Board</strong> and import a board
-            package or board image to get started.
+            Install a ready-made board from <strong>Settings → Add-ons</strong> or create your own from a board image or <strong>.zip</strong> package.
           </p>
+          <div class="board-empty-state-actions">
+            <button id="empty-state-open-addons" type="button" class="rd-btn rd-btn-primary">Browse Add-ons</button>
+            <button id="empty-state-new-board" type="button" class="rd-btn rd-btn-ghost">+ New board</button>
+          </div>
         </div>
         <canvas id="fx-canvas" aria-hidden="true"></canvas>
         <!-- Phase 23 W3 v2: GL warp output canvas. Pre-declared in
@@ -1830,6 +1838,8 @@
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
   <script type="module" src="/src/app/runtime/ui/ai-studio-settings.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
+  <script type="module" src="/src/app/runtime/ui/stage-fullscreen.js"></script>
+  <script type="module" src="/src/app/runtime/ui/new-board-wizard.js"></script>
   <script type="module" src="/src/app/runtime/ui/extensions.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of

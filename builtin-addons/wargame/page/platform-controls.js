@@ -350,12 +350,10 @@ let selectedObject = null; // { kind: "ruler" | "stamp" | "room", id: string } |
 let activeRangeDrag = null;
 let deferredRenderAfterDrag = false;
 
-// Collapsible drawer, mobile stage & Battlemap library state
+// Collapsible drawer & Battlemap library state
 let gridDrawerOpen = false;
 let battlemapDrawerOpen = false;
 let deploymentDrawerOpen = false;
-let mobileStageSize = "normal"; // "normal" | "tall"
-let mobileFullscreenStage = false;
 let cachedStageRect = null;
 let lastStatusPushAt = 0;
 let battlemapLibrary = [];
@@ -452,35 +450,6 @@ const liveCamera = createLiveTableCameraController({
     }
   },
 });
-
-// New Board Wizard state (Board Game from image OR Import Package .zip)
-let wizard = createDefaultWizardState("boardgame");
-
-function createDefaultWizardState(category = "boardgame") {
-  const isPackage = category === "package";
-  return {
-    step: 1, // 1: Source, 2: Name/Image or .zip File, 3: Optional Features (boardgame only)
-    category: isPackage ? "package" : "boardgame",
-    name: "",
-    imageFile: null,
-    packageFile: null,
-    width: 36,
-    height: 24,
-    unit: "in",
-    gridKind: "square",
-    tableShapeFitMode: "table-shape",
-    hudLayoutId: "generic-boardgame",
-    features: {
-      physicalScale: false,
-      measuringTools: false,
-      layers: false,
-      terrainOcclusion3d: false,
-      tableHud: false,
-    },
-    busy: false,
-    error: "",
-  };
-}
 
 async function apiJson(url, { method = "GET", body = null } = {}) {
   const res = await fetch(url, {
@@ -1371,258 +1340,22 @@ function syncTouchStageLock() {
   if (prevDockMode !== dockMode) {
     try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
   }
-  if (mobileStageSize === "tall") document.body.dataset.platformStageSize = "tall";
-  else delete document.body.dataset.platformStageSize;
-  const inAlign = document.body.classList.contains("align-mode-active");
-  const fsActive = Boolean(mobileFullscreenStage && !isOutputOrSsrPage() && !inAlign);
-  const classicFs = Boolean(fsActive && !(hasDashboardTools() && shouldDockModularTools()));
-  document.body.classList.toggle("platform-mobile-fullscreen-stage", fsActive);
-  document.body.classList.toggle("platform-fs-classic-board", classicFs);
-  if (!fsActive) {
-    document.body.classList.remove("platform-fs-no-dock");
-  }
 }
 
 function setMobileFullscreenStage(enabled) {
-  const inAlign = typeof document !== "undefined" && document.body?.classList.contains("align-mode-active");
-  const next = Boolean(enabled) && !isOutputOrSsrPage() && !inAlign;
-  if (mobileFullscreenStage === next) return;
-  mobileFullscreenStage = next;
-  cachedStageRect = null;
-  syncTouchStageLock();
-  renderMobileStageChrome();
-  // Trigger a resize event so stage canvas / zoom geometry refreshes cleanly
-  try { window.dispatchEvent(new Event("resize")); } catch {}
+  window.TT_BEAMER_STAGE_FULLSCREEN?.setFullscreen?.(enabled);
 }
 
 function setMobileStageSize(nextSize) {
-  const clean = nextSize === "tall" ? "tall" : "normal";
-  if (mobileStageSize === clean) return;
-  mobileStageSize = clean;
-  cachedStageRect = null;
-  syncTouchStageLock();
-  renderMobileStageChrome();
-  try { window.dispatchEvent(new Event("resize")); } catch {}
+  window.TT_BEAMER_STAGE_FULLSCREEN?.setStageSize?.(nextSize);
 }
 
 function renderMobileStageChrome() {
-  if (typeof document === "undefined") return;
-  const area = document.querySelector(".projection-area");
-  if (!area) return;
+  window.TT_BEAMER_STAGE_FULLSCREEN?.render?.();
+}
 
-  let chrome = document.getElementById("platform-stage-chrome");
-  let fsTop = document.getElementById("platform-fs-top-bar");
-  let fsDock = document.getElementById("platform-fs-dock");
-
-  // Never show Dashboard stage chrome / Fullscreen buttons on /output/ or /ssr projector views or during Align Mode!
-  const inAlign = document.body?.classList.contains("align-mode-active");
-  if (isOutputOrSsrPage() || inAlign) {
-    if (mobileFullscreenStage) {
-      mobileFullscreenStage = false;
-      syncTouchStageLock();
-    }
-    chrome?.remove();
-    fsTop?.remove();
-    fsDock?.remove();
-    return;
-  }
-
-  const isModularBoard = hasDashboardTools() && shouldDockModularTools();
-
-  const stopStageBubble = (el) => {
-    for (const evt of ["pointerdown", "pointermove", "pointerup", "touchstart", "mousedown", "click"]) {
-      el.addEventListener(evt, (e) => e.stopPropagation());
-    }
-  };
-
-  // 1. Compact Floating Stage Size / Fullscreen Pill (top-right of .projection-area on ALL boards!)
-  if (!chrome) {
-    chrome = document.createElement("div");
-    chrome.id = "platform-stage-chrome";
-    chrome.className = "platform-stage-chrome";
-    stopStageBubble(chrome);
-    area.append(chrome);
-  }
-  chrome.hidden = mobileFullscreenStage;
-  if (!mobileFullscreenStage) {
-    const chromeKey = `${mobileStageSize}|${isModularBoard ? 1 : 0}`;
-    if (chrome.dataset.renderKey !== chromeKey || chrome.childElementCount === 0) {
-      chrome.dataset.renderKey = chromeKey;
-      chrome.replaceChildren();
-      const sizeBtn = document.createElement("button");
-      sizeBtn.id = "platform-stage-size-btn";
-      sizeBtn.type = "button";
-      sizeBtn.className = mobileStageSize === "tall" ? "platform-stage-pill is-active" : "platform-stage-pill";
-      sizeBtn.textContent = mobileStageSize === "tall" ? "Compact" : "Larger";
-      sizeBtn.title = mobileStageSize === "tall" ? "Return board to compact height" : "Make board larger on mobile";
-      sizeBtn.addEventListener("click", () => setMobileStageSize(mobileStageSize === "tall" ? "normal" : "tall"));
-
-      const fsBtn = document.createElement("button");
-      fsBtn.id = "platform-stage-fullscreen-btn";
-      fsBtn.type = "button";
-      fsBtn.className = "platform-stage-pill is-primary";
-      const ic = createToolIconSvg("expand", "platform-chip-icon");
-      if (ic) fsBtn.append(ic);
-      fsBtn.append(document.createTextNode("Fullscreen"));
-      fsBtn.title = isModularBoard ? "Expand board to fullscreen drawing mode" : "Expand board to fullscreen view (Esc to exit)";
-      fsBtn.addEventListener("click", () => setMobileFullscreenStage(true));
-
-      chrome.append(sizeBtn, fsBtn);
-    }
-  }
-
-  // 2. Fullscreen Mode Bars (ONLY rendered when fullscreen mode is active)
-  if (!mobileFullscreenStage) {
-    fsTop?.remove();
-    fsDock?.remove();
-    document.body.classList.remove("platform-fs-no-dock");
-    return;
-  }
-
-  if (!fsTop) {
-    fsTop = document.createElement("div");
-    fsTop.id = "platform-fs-top-bar";
-    fsTop.className = "platform-fs-top-bar";
-    stopStageBubble(fsTop);
-    area.append(fsTop);
-  }
-  fsTop.replaceChildren();
-
-  // 2A. Classic Board Game & Add-on Fullscreen Mode (Nemesis, Frostpunk, Add-ons — Desktop & Mobile!)
-  if (!isModularBoard) {
-    const isAddonBoard = document.body?.dataset?.addonActive === "1" && document.body?.dataset?.addonHideClassic !== "0";
-    const boardSel = document.getElementById("board-select");
-    const boardTitle = boardSel?.selectedOptions?.[0]?.textContent?.trim() || "Board";
-    const qToggle = document.getElementById("quick-mode-toggle");
-    const qClear = document.getElementById("quick-mode-clear");
-    const qOff = document.getElementById("quick-mode-off");
-    const qPanel = document.getElementById("quick-mode-panel");
-    const qPicker = document.getElementById("quick-mode-animation-picker");
-    const stopAllBtn = document.getElementById("stop-all");
-
-    const curQuickMode = qClear?.getAttribute("aria-selected") === "true"
-      ? "clear"
-      : (qOff?.getAttribute("aria-selected") === "true" ? "off" : "toggle");
-    const pickerBtns = qPicker ? Array.from(qPicker.querySelectorAll("button")) : [];
-    const selectedAnimBtn = pickerBtns.find(b => b.classList.contains("is-selected") || b.getAttribute("aria-selected") === "true") || null;
-
-    const modePill = document.createElement("span");
-    modePill.className = (isAddonBoard || curQuickMode === "off") ? "platform-fs-mode-badge" : "platform-fs-mode-badge is-active";
-    if (isAddonBoard) {
-      modePill.textContent = boardTitle;
-    } else if (curQuickMode === "clear") {
-      modePill.textContent = `${boardTitle} · Clear room`;
-    } else if (curQuickMode === "toggle" && selectedAnimBtn) {
-      modePill.textContent = `${boardTitle} · ${selectedAnimBtn.textContent.trim()}`;
-    } else {
-      modePill.textContent = boardTitle;
-    }
-
-    const topActions = document.createElement("div");
-    topActions.className = "platform-fs-top-actions";
-
-    const hasRunning = !isAddonBoard && detectClassicDashboardContent().hasRunningAnims;
-    if (stopAllBtn && hasRunning) {
-      const isArmed = stopAllBtn.classList.contains("is-armed");
-      const fsClearAll = document.createElement("button");
-      fsClearAll.id = "platform-fs-clear-all-btn";
-      fsClearAll.type = "button";
-      fsClearAll.className = isArmed ? "platform-stage-pill is-armed is-danger" : "platform-stage-pill";
-      fsClearAll.textContent = isArmed ? "Confirm Clear All" : "Clear All";
-      fsClearAll.title = isArmed ? "Click again to stop all running animations" : "Stop all running animations";
-      fsClearAll.addEventListener("click", () => {
-        stopAllBtn.click();
-        setTimeout(() => renderMobileStageChrome(), 40);
-      });
-      topActions.append(fsClearAll);
-    }
-
-    const fsExit = document.createElement("button");
-    fsExit.id = "platform-fs-exit-btn";
-    fsExit.type = "button";
-    fsExit.className = "platform-stage-pill is-primary";
-    const shrinkIc = createToolIconSvg("shrink", "platform-chip-icon");
-    if (shrinkIc) fsExit.append(shrinkIc);
-    fsExit.append(document.createTextNode("Done"));
-    fsExit.title = "Exit fullscreen (Esc)";
-    fsExit.addEventListener("click", () => setMobileFullscreenStage(false));
-
-    topActions.append(fsExit);
-    fsTop.append(modePill, topActions);
-
-    const hasQuickPanel = !isAddonBoard && Boolean(qPanel && !qPanel.hidden && (qToggle || pickerBtns.length > 0));
-    if (!hasQuickPanel) {
-      fsDock?.remove();
-      if (!document.body.classList.contains("platform-fs-no-dock")) {
-        document.body.classList.add("platform-fs-no-dock");
-      }
-      return;
-    }
-    if (document.body.classList.contains("platform-fs-no-dock")) {
-      document.body.classList.remove("platform-fs-no-dock");
-    }
-
-    if (!fsDock) {
-      fsDock = document.createElement("div");
-      fsDock.id = "platform-fs-dock";
-      fsDock.className = "platform-fs-dock is-classic";
-      stopStageBubble(fsDock);
-      area.append(fsDock);
-    } else {
-      fsDock.className = "platform-fs-dock is-classic";
-    }
-    fsDock.replaceChildren();
-
-    const strip = document.createElement("div");
-    strip.className = "platform-fs-subrow platform-fs-classic-row";
-
-    for (const [mId, mLbl, srcBtn] of [
-      ["toggle", "Toggle", qToggle],
-      ["clear", "Clear", qClear],
-      ["off", "Select", qOff],
-    ]) {
-      if (!srcBtn) continue;
-      const b = document.createElement("button");
-      b.type = "button";
-      b.dataset.fsQuickMode = mId;
-      b.className = curQuickMode === mId ? "platform-fs-chip is-active" : "platform-fs-chip";
-      b.textContent = mLbl;
-      b.addEventListener("click", () => {
-        srcBtn.click();
-        requestAnimationFrame(() => renderMobileStageChrome());
-      });
-      strip.append(b);
-    }
-
-    if (curQuickMode === "toggle" && pickerBtns.length > 0) {
-      const div = document.createElement("span");
-      div.className = "platform-fs-divider";
-      div.setAttribute("aria-hidden", "true");
-      strip.append(div);
-
-      for (const srcPill of pickerBtns) {
-        const isSel = srcPill.classList.contains("is-selected") || srcPill.getAttribute("aria-selected") === "true";
-        const pb = document.createElement("button");
-        pb.type = "button";
-        pb.dataset.fsQuickAnim = srcPill.dataset.animationId || "";
-        pb.className = isSel ? "platform-fs-chip is-active" : "platform-fs-chip";
-        pb.textContent = srcPill.textContent.trim();
-        pb.title = srcPill.title || pb.textContent;
-        pb.addEventListener("click", () => {
-          srcPill.click();
-          requestAnimationFrame(() => renderMobileStageChrome());
-        });
-        strip.append(pb);
-      }
-    }
-
-    fsDock.append(strip);
-    return;
-  }
-
-  if (document.body.classList.contains("platform-fs-no-dock")) {
-    document.body.classList.remove("platform-fs-no-dock");
-  }
+function renderModularFullscreenChrome({ fsTop, fsDock, setFullscreen }) {
+  if (!(hasDashboardTools() && shouldDockModularTools())) return false;
 
   const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
   const activeCard = PRIMARY_TOOL_CARDS.find(c => c.id === activeTool);
@@ -1656,21 +1389,10 @@ function renderMobileStageChrome() {
   const shrinkIc = createToolIconSvg("shrink", "platform-chip-icon");
   if (shrinkIc) fsExit.append(shrinkIc);
   fsExit.append(document.createTextNode("Done"));
-  fsExit.addEventListener("click", () => setMobileFullscreenStage(false));
+  fsExit.addEventListener("click", () => setFullscreen(false));
 
   topActions.append(fsUndo, fsRedo, fsExit);
   fsTop.append(modePill, topActions);
-
-  if (!fsDock) {
-    fsDock = document.createElement("div");
-    fsDock.id = "platform-fs-dock";
-    fsDock.className = "platform-fs-dock";
-    stopStageBubble(fsDock);
-    area.append(fsDock);
-  } else {
-    fsDock.className = "platform-fs-dock";
-  }
-  fsDock.replaceChildren();
 
   // Contextual compact sub-strip in Fullscreen mode (Draw subtools + width + colors OR Fog controls OR Colors)
   if (activeTool !== "none") {
@@ -1898,6 +1620,7 @@ function renderMobileStageChrome() {
     toolStrip.append(btn);
   }
   fsDock.append(toolStrip);
+  return true;
 }
 
 function syncDashboardToolButtonVisibility() {
@@ -4083,401 +3806,113 @@ function renderDashboardPanel({ force = false } = {}) {
 //    Wargame mode is built-in directly in the Board dropdown!
 // ---------------------------------------------------------------------------
 
-function applyWizardCategoryPreset(category) {
-  const prevName = wizard.name;
-  const prevFile = wizard.imageFile;
-  const prevPkg = wizard.packageFile;
-  wizard = {
-    ...createDefaultWizardState(category),
-    step: wizard.step,
-    name: prevName,
-    imageFile: prevFile,
-    packageFile: prevPkg,
-  };
-}
-
-function setWizardStatus(msg) {
-  wizard.error = msg || "";
-  const el = document.getElementById("new-board-wizard-status");
-  if (el) el.textContent = wizard.error;
-}
-
 function openNewBoardWizard() {
-  const dialog = document.getElementById("new-board-wizard-dialog");
-  if (!dialog) return;
-  wizard = createDefaultWizardState("boardgame");
-  renderNewBoardWizard();
-  if (!dialog.open) {
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-  }
+  window.TT_BEAMER_NEW_BOARD_WIZARD?.open?.();
 }
 
 function closeNewBoardWizard() {
-  const dialog = document.getElementById("new-board-wizard-dialog");
-  if (!dialog) return;
-  if (typeof dialog.close === "function" && dialog.open) dialog.close();
-  else dialog.removeAttribute("open");
+  window.TT_BEAMER_NEW_BOARD_WIZARD?.close?.();
 }
 
-async function submitNewBoardWizard() {
-  const isPackage = wizard.category === "package";
-  if (isPackage && !wizard.packageFile) {
-    wizard.step = 2;
-    setWizardStatus("Please choose a .zip board package file first.");
-    renderNewBoardWizard();
-    return;
-  }
-  if (!isPackage && !wizard.imageFile) {
-    wizard.step = 2;
-    setWizardStatus("Please choose a board image (PNG, JPG, or WEBP) first.");
-    renderNewBoardWizard();
-    return;
-  }
-  const boardName = wizard.name.trim() ||
-    (wizard.imageFile ? wizard.imageFile.name.replace(/\.[^.]+$/, "").trim() : "New Board");
+function registerWargameWizardFeatures() {
+  window.TT_BEAMER_NEW_BOARD_WIZARD?.registerOptionalFeaturesProvider?.({
+    step1Tip: 'Tip: For Warhammer, OPR, RPG battlemaps, Fog of War, grids & measuring tools, select "Wargame / RPG" directly in the Board dropdown.',
+    createDefaultState() {
+      return {
+        width: 36,
+        height: 24,
+        unit: "in",
+        gridKind: "square",
+        tableShapeFitMode: "table-shape",
+        hudLayoutId: "generic-boardgame",
+        features: {
+          physicalScale: false,
+          measuringTools: false,
+          layers: false,
+          terrainOcclusion3d: false,
+          tableHud: false,
+        },
+      };
+    },
+    renderStep(body, extra, { rerender, labeledField: makeField, checkboxRow: makeCheckRow }) {
+      const intro = document.createElement("p");
+      intro.className = "settings-hint";
+      intro.textContent = "Optional tabletop add-ons for this board — you can toggle any of these later under Settings → Board.";
+      body.append(intro);
 
-  wizard.busy = true;
-  setWizardStatus(isPackage ? `Uploading ${wizard.packageFile.name}…` : "Creating board…");
-  renderNewBoardWizard();
+      const list = document.createElement("div");
+      list.className = "platform-check-list";
+      list.append(
+        makeCheckRow(
+          "Real-world size & grid",
+          extra.features.physicalScale,
+          (v) => { extra.features.physicalScale = v; },
+          "Use real inches or cm for accurate distances and optional square/hex grids.",
+        ).wrap,
+        makeCheckRow(
+          "Measuring tape & overlays",
+          extra.features.measuringTools,
+          (v) => { extra.features.measuringTools = v; },
+          "Adds Measure, Line of Sight, Radius, Blast, Cone & Cutout tools to the Dashboard.",
+        ).wrap,
+        makeCheckRow(
+          "Toggleable layers",
+          extra.features.layers,
+          (v) => { extra.features.layers = v; },
+          "Group zones or markings into layers you can switch on and off during play.",
+        ).wrap,
+        makeCheckRow(
+          "3D terrain shadow masking",
+          extra.features.terrainOcclusion3d,
+          (v) => { extra.features.terrainOcclusion3d = v; },
+          "Cut out tall 3D pieces so floor effects never project onto walls or roofs.",
+        ).wrap,
+        makeCheckRow(
+          "Side scoreboard (Table HUD)",
+          extra.features.tableHud,
+          (v) => { extra.features.tableHud = v; rerender(); },
+          "Projects round, phase, score, or timer beside the table.",
+        ).wrap,
+      );
+      body.append(list);
 
-  try {
-    let createdBoardId = "";
-    if (isPackage) {
-      const renameTo = wizard.name.trim();
-      const url = renameTo
-        ? `/api/boards/bundle-import?renameTo=${encodeURIComponent(renameTo)}`
-        : "/api/boards/bundle-import";
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/zip" },
-        body: wizard.packageFile,
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data?.error || `Package import failed (${resp.status})`);
-      createdBoardId = data.boardId ?? "";
-    } else {
-      const form = new FormData();
-      form.append("image", wizard.imageFile, wizard.imageFile.name);
-      form.append("boardName", boardName);
-      const uploadResp = await fetch("/api/boards/import", { method: "POST", body: form });
-      const uploadData = await uploadResp.json().catch(() => ({}));
-      if (!uploadResp.ok) throw new Error(uploadData?.error || `Image upload failed (${uploadResp.status})`);
-      createdBoardId = uploadData.boardId ?? uploadData.board?.boardId ?? "";
-
-      const anyPlatformEnabled = Object.values(wizard.features).some(Boolean);
-      if (createdBoardId && anyPlatformEnabled) {
-        const config = {
-          gameCategory: "boardgame",
-          features: { ...wizard.features },
-          ...(wizard.features.physicalScale ? {
-            physicalSize: { width: Number(wizard.width) || 36, height: Number(wizard.height) || 24, unit: wizard.unit },
-            surface: {
-              backgroundMode: "image",
-              matContrast: "dark",
-              gridOverlay: { enabled: false, kind: wizard.gridKind, spacing: wizard.unit === "in" ? 1 : 5, unit: wizard.unit, showOnProjector: false, showOnDashboard: true },
-              tableShape: { fitMode: wizard.tableShapeFitMode },
-            },
-          } : {}),
-        };
-        await apiJson("/api/platform/config", {
-          method: "PUT",
-          body: {
-            boardId: createdBoardId,
-            ...(wizard.features.tableHud ? { hudPresetId: wizard.hudLayoutId } : {}),
-            config,
-          },
-        });
-      }
-    }
-
-    let activatedLive = false;
-    try {
-      const zl = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
-      const gd = window.TT_BEAMER_RUNTIME_GLOBAL_DEFAULTS;
-      if (createdBoardId && zl?.loadExternalBoardZones) {
-        await zl.loadExternalBoardZones();
-        if (gd?.fetchGlobalDefaultsPayload && gd?.applyGlobalDefaultsPayloadToState) {
-          try {
-            const loaded = await gd.fetchGlobalDefaultsPayload();
-            gd.applyGlobalDefaultsPayloadToState(loaded.payload);
-          } catch { /* best-effort */ }
+      if (extra.features.tableHud) {
+        const hudSel = document.createElement("select");
+        for (const opt of HUD_LAYOUT_OPTIONS) {
+          hudSel.add(new Option(opt.label, opt.id, opt.id === extra.hudLayoutId, opt.id === extra.hudLayoutId));
         }
-        zl.activateImportedBoard?.(createdBoardId, isPackage ? "bundle-import" : "new-board-wizard");
-        zl.syncBoardSelectOptions?.();
-        await refreshSnapshot(createdBoardId);
-        activatedLive = true;
+        hudSel.addEventListener("change", () => { extra.hudLayoutId = hudSel.value; });
+        body.append(makeField("Scoreboard layout", hudSel));
       }
-    } catch { /* fallback to reload */ }
-
-    wizard.busy = false;
-    closeNewBoardWizard();
-    if (!activatedLive) window.location.reload();
-  } catch (err) {
-    wizard.busy = false;
-    setWizardStatus(err.message || "Could not create board.");
-    renderNewBoardWizard();
-  }
-}
-
-function renderNewBoardWizard() {
-  const stepsEl = document.getElementById("new-board-wizard-steps");
-  const body = document.getElementById("new-board-wizard-body");
-  const statusEl = document.getElementById("new-board-wizard-status");
-  const footer = document.getElementById("new-board-wizard-footer");
-  if (!body || !footer) return;
-
-  const isPackage = wizard.category === "package";
-  const totalSteps = isPackage ? 2 : 3;
-  const stepNames = isPackage
-    ? ["1. Source", "2. Import .zip Package"]
-    : ["1. Source", "2. Name & Board Image", "3. Optional Features"];
-
-  if (stepsEl) {
-    stepsEl.textContent = stepNames.map((s, i) => (i + 1 === wizard.step ? `[ ${s} ]` : s)).join("   ·   ");
-  }
-  if (statusEl) statusEl.textContent = wizard.error;
-  body.replaceChildren();
-  footer.replaceChildren();
-
-  // Step 1: Board Game (from image) OR Import Package (.zip)
-  if (wizard.step === 1) {
-    const intro = document.createElement("p");
-    intro.className = "settings-hint";
-    intro.textContent = "Create a custom board from an image or import a shared .zip board package.";
-    body.append(intro);
-
-    const cards = document.createElement("div");
-    cards.className = "platform-category-grid";
-    for (const cat of [
-      { id: "boardgame", title: "Board Game", desc: "Printed board photo with rooms & animations (e.g. Nemesis, Frostpunk)." },
-      { id: "package", title: "Import Package (.zip)", desc: "Import a complete board package with artwork, rooms, animations, sounds & calibrations." },
-    ]) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "platform-category-card";
-      if (wizard.category === cat.id) btn.classList.add("is-active");
-      const t = document.createElement("strong");
-      t.textContent = cat.title;
-      const d = document.createElement("span");
-      d.textContent = cat.desc;
-      btn.append(t, d);
-      btn.addEventListener("click", () => {
-        applyWizardCategoryPreset(cat.id);
-        wizard.error = "";
-        renderNewBoardWizard();
+    },
+    async applyAfterCreate(createdBoardId, extra) {
+      const anyPlatformEnabled = extra?.features && Object.values(extra.features).some(Boolean);
+      if (!anyPlatformEnabled) return;
+      const config = {
+        gameCategory: "boardgame",
+        features: { ...extra.features },
+        ...(extra.features.physicalScale ? {
+          physicalSize: { width: Number(extra.width) || 36, height: Number(extra.height) || 24, unit: extra.unit },
+          surface: {
+            backgroundMode: "image",
+            matContrast: "dark",
+            gridOverlay: { enabled: false, kind: extra.gridKind, spacing: extra.unit === "in" ? 1 : 5, unit: extra.unit, showOnProjector: false, showOnDashboard: true },
+            tableShape: { fitMode: extra.tableShapeFitMode },
+          },
+        } : {}),
+      };
+      await apiJson("/api/platform/config", {
+        method: "PUT",
+        body: {
+          boardId: createdBoardId,
+          ...(extra.features.tableHud ? { hudPresetId: extra.hudLayoutId } : {}),
+          config,
+        },
       });
-      cards.append(btn);
-    }
-    body.append(cards);
-
-    const wargameNote = document.createElement("p");
-    wargameNote.className = "settings-hint";
-    wargameNote.textContent = "Tip: For Warhammer, OPR, RPG battlemaps, Fog of War, grids & measuring tools, select the built-in \"Wargame / RPG\" mode directly in the Board dropdown.";
-    body.append(wargameNote);
-  }
-
-  // Step 2: Import .zip OR Name & Board Image
-  if (wizard.step === 2 && isPackage) {
-    const pickerWrap = document.createElement("div");
-    pickerWrap.className = "platform-field";
-    const pickerTitle = document.createElement("span");
-    pickerTitle.className = "platform-field-label";
-    pickerTitle.textContent = "Package file (.zip)";
-    const pickerLbl = document.createElement("label");
-    pickerLbl.className = "bundle-file-picker platform-file-picker";
-    const pkgIn = document.createElement("input");
-    pkgIn.id = "wizard-package-file";
-    pkgIn.type = "file";
-    pkgIn.accept = ".zip,application/zip";
-    pkgIn.addEventListener("change", () => {
-      const f = pkgIn.files?.[0] ?? null;
-      wizard.packageFile = f;
-      if (f && !wizard.name.trim()) {
-        wizard.name = f.name.replace(/\.zip$/i, "").trim();
-      }
-      wizard.error = "";
-      renderNewBoardWizard();
-    });
-    const pickerCta = document.createElement("span");
-    pickerCta.className = "bundle-file-picker-cta";
-    pickerCta.textContent = wizard.packageFile ? "Change .zip file" : "Choose .zip file";
-    pickerLbl.append(pkgIn, pickerCta);
-    const pkgHint = document.createElement("span");
-    pkgHint.className = "platform-field-hint";
-    pkgHint.textContent = wizard.packageFile
-      ? `Selected: ${wizard.packageFile.name} (${(wizard.packageFile.size / (1024 * 1024)).toFixed(1)} MB)`
-      : "Choose an exported TT-Beamer .zip board package.";
-    pickerWrap.append(pickerTitle, pickerLbl, pkgHint);
-    body.append(pickerWrap);
-
-    const renameIn = document.createElement("input");
-    renameIn.id = "wizard-board-name";
-    renameIn.type = "text";
-    renameIn.value = wizard.name;
-    renameIn.placeholder = "Optional — leave empty to keep the package's board name";
-    renameIn.addEventListener("input", () => { wizard.name = renameIn.value; });
-    body.append(labeledField("Board name (optional)", renameIn));
-  } else if (wizard.step === 2) {
-    const nameIn = document.createElement("input");
-    nameIn.id = "wizard-board-name";
-    nameIn.type = "text";
-    nameIn.value = wizard.name;
-    nameIn.placeholder = "e.g. Zombicide Main Board";
-    nameIn.addEventListener("input", () => { wizard.name = nameIn.value; });
-    body.append(labeledField("Board name", nameIn));
-
-    const imgWrap = document.createElement("div");
-    imgWrap.className = "platform-field";
-    const imgTitle = document.createElement("span");
-    imgTitle.className = "platform-field-label";
-    imgTitle.textContent = "Board image";
-    const imgLbl = document.createElement("label");
-    imgLbl.className = "bundle-file-picker platform-file-picker";
-    const fileIn = document.createElement("input");
-    fileIn.id = "wizard-board-image";
-    fileIn.type = "file";
-    fileIn.accept = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
-    fileIn.addEventListener("change", () => {
-      const f = fileIn.files?.[0] ?? null;
-      wizard.imageFile = f;
-      if (f && !wizard.name.trim()) {
-        wizard.name = f.name.replace(/\.[^.]+$/, "").trim();
-        nameIn.value = wizard.name;
-      }
-      wizard.error = "";
-      renderNewBoardWizard();
-    });
-    const imgCta = document.createElement("span");
-    imgCta.className = "bundle-file-picker-cta";
-    imgCta.textContent = wizard.imageFile ? "Change image" : "Choose image";
-    imgLbl.append(fileIn, imgCta);
-    const imgHint = document.createElement("span");
-    imgHint.className = "platform-field-hint";
-    imgHint.textContent = wizard.imageFile
-      ? `Selected: ${wizard.imageFile.name}`
-      : "Required for printed board games (PNG, JPG, or WEBP).";
-    imgWrap.append(imgTitle, imgLbl, imgHint);
-    body.append(imgWrap);
-  }
-
-  // Step 3: Optional Features (boardgame)
-  if (wizard.step === 3 && !isPackage) {
-    const intro = document.createElement("p");
-    intro.className = "settings-hint";
-    intro.textContent = "Optional tabletop add-ons for this board — you can toggle any of these later under Settings → Board.";
-    body.append(intro);
-
-    const list = document.createElement("div");
-    list.className = "platform-check-list";
-    list.append(
-      checkboxRow(
-        "Real-world size & grid",
-        wizard.features.physicalScale,
-        v => { wizard.features.physicalScale = v; },
-        "Use real inches or cm for accurate distances and optional square/hex grids.",
-      ).wrap,
-      checkboxRow(
-        "Measuring tape & overlays",
-        wizard.features.measuringTools,
-        v => { wizard.features.measuringTools = v; },
-        "Adds Measure, Line of Sight, Radius, Blast, Cone & Cutout tools to the Dashboard.",
-      ).wrap,
-      checkboxRow(
-        "Toggleable layers",
-        wizard.features.layers,
-        v => { wizard.features.layers = v; },
-        "Group zones or markings into layers you can switch on and off during play.",
-      ).wrap,
-      checkboxRow(
-        "3D terrain shadow masking",
-        wizard.features.terrainOcclusion3d,
-        v => { wizard.features.terrainOcclusion3d = v; },
-        "Cut out tall 3D pieces so floor effects never project onto walls or roofs.",
-      ).wrap,
-      checkboxRow(
-        "Side scoreboard (Table HUD)",
-        wizard.features.tableHud,
-        v => { wizard.features.tableHud = v; renderNewBoardWizard(); },
-        "Projects round, phase, score, or timer beside the table.",
-      ).wrap,
-    );
-    body.append(list);
-
-    if (wizard.features.tableHud) {
-      const hudSel = document.createElement("select");
-      for (const opt of HUD_LAYOUT_OPTIONS) {
-        hudSel.add(new Option(opt.label, opt.id, opt.id === wizard.hudLayoutId, opt.id === wizard.hudLayoutId));
-      }
-      hudSel.addEventListener("change", () => { wizard.hudLayoutId = hudSel.value; });
-      body.append(labeledField("Scoreboard layout", hudSel));
-    }
-  }
-
-  // Footer Navigation
-  const cancelBtn = document.createElement("button");
-  cancelBtn.type = "button";
-  cancelBtn.className = "rd-btn rd-btn-ghost";
-  cancelBtn.textContent = "Cancel";
-  cancelBtn.disabled = wizard.busy;
-  cancelBtn.addEventListener("click", closeNewBoardWizard);
-
-  const right = document.createElement("div");
-  right.className = "new-board-wizard-footer-right";
-
-  if (wizard.step > 1) {
-    const backBtn = document.createElement("button");
-    backBtn.type = "button";
-    backBtn.className = "rd-btn rd-btn-ghost";
-    backBtn.textContent = "← Back";
-    backBtn.disabled = wizard.busy;
-    backBtn.addEventListener("click", () => {
-      wizard.step -= 1;
-      wizard.error = "";
-      renderNewBoardWizard();
-    });
-    right.append(backBtn);
-  }
-
-  if (wizard.step < totalSteps) {
-    const nextBtn = document.createElement("button");
-    nextBtn.id = "new-board-wizard-next";
-    nextBtn.type = "button";
-    nextBtn.className = "rd-btn rd-btn-primary";
-    nextBtn.textContent = "Next →";
-    nextBtn.disabled = wizard.busy;
-    nextBtn.addEventListener("click", () => {
-      if (wizard.step === 2 && !isPackage && !wizard.imageFile) {
-        setWizardStatus("Please choose a board image (PNG, JPG, or WEBP) before continuing.");
-        return;
-      }
-      wizard.step += 1;
-      wizard.error = "";
-      renderNewBoardWizard();
-    });
-    right.append(nextBtn);
-  } else {
-    const createBtn = document.createElement("button");
-    createBtn.id = "new-board-wizard-create";
-    createBtn.type = "button";
-    createBtn.className = "rd-btn rd-btn-primary";
-    createBtn.textContent = wizard.busy
-      ? (isPackage ? "Importing…" : "Creating…")
-      : (isPackage ? "Import package" : "Create board");
-    createBtn.disabled = wizard.busy;
-    createBtn.addEventListener("click", () => void submitNewBoardWizard());
-    right.append(createBtn);
-  }
-
-  footer.append(cancelBtn, right);
-}
-
-function wireNewBoardWizard() {
-  document.getElementById("new-board-wizard-open")?.addEventListener("click", openNewBoardWizard);
-  document.getElementById("new-board-wizard-close")?.addEventListener("click", closeNewBoardWizard);
-  const dialog = document.getElementById("new-board-wizard-dialog");
-  dialog?.addEventListener("click", (event) => {
-    if (event.target === dialog && !wizard.busy) closeNewBoardWizard();
+    },
+    async afterActivate(createdBoardId) {
+      await refreshSnapshot(createdBoardId);
+    },
   });
 }
 
@@ -5599,8 +5034,6 @@ function wireStageInteractions() {
       syncTouchStageLock();
       setStatus("");
       renderDashboardPanel();
-    } else if (mobileFullscreenStage) {
-      setMobileFullscreenStage(false);
     }
   });
 
@@ -6405,7 +5838,7 @@ const api = {
       snapshot = null;
     }
     activeTool = "none";
-    mobileFullscreenStage = false;
+    window.TT_BEAMER_STAGE_FULLSCREEN?.setFullscreen?.(false);
     lastCalibratedAt = null;
     lastDashboardRenderKey = "";
     lastClassicContentKey = "";
@@ -6470,35 +5903,21 @@ if (typeof window !== "undefined") {
     if (controlPanel) {
       mo.observe(controlPanel, { attributes: true, attributeFilter: ["data-active-view"] });
     }
-    if (document.body) {
-      let lastInAlign = document.body.classList.contains("align-mode-active");
-      const bodyAlignObs = new MutationObserver(() => {
-        const curInAlign = document.body.classList.contains("align-mode-active");
-        if (curInAlign !== lastInAlign) {
-          lastInAlign = curInAlign;
-          renderMobileStageChrome();
-        }
-      });
-      bodyAlignObs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
-    }
-    const stopAllEl = document.getElementById("stop-all");
-    if (stopAllEl) {
-      const stopObs = new MutationObserver(() => {
-        if (mobileFullscreenStage && !shouldDockModularTools()) {
-          renderMobileStageChrome();
-        }
-      });
-      stopObs.observe(stopAllEl, { attributes: true, attributeFilter: ["class"], childList: true, characterData: true, subtree: true });
-    }
-    const quickPanel = document.getElementById("quick-mode-panel");
-    if (quickPanel) {
-      const qObs = new MutationObserver(() => {
-        if (mobileFullscreenStage && !shouldDockModularTools()) {
-          renderMobileStageChrome();
-        }
-      });
-      qObs.observe(quickPanel, { attributes: true, childList: true, subtree: true, attributeFilter: ["aria-selected", "class", "data-mode"] });
-    }
+
+    window.TT_BEAMER_STAGE_FULLSCREEN?.registerModularRenderer?.({
+      isModularActive: () => hasDashboardTools() && shouldDockModularTools(),
+      renderModular: renderModularFullscreenChrome,
+    });
+    window.TT_BEAMER_STAGE_FULLSCREEN?.onChange?.(() => {
+      cachedStageRect = null;
+      syncTouchStageLock();
+    });
+    window.TT_BEAMER_STAGE_FULLSCREEN?.registerEscapeGuard?.(() => Boolean(
+      inlineNoteEditStampId
+      || pendingMeasureStart || rulerDragStart || aimingStampStart
+      || freehandPoints || fxBrushPoints || cutoutBrushPoints || fogDragStart
+      || activeTool !== "none",
+    ));
 
     syncDashboardToolButtonVisibility();
     const liveCameraSwitch = document.getElementById("platform-live-camera-switch");
@@ -6509,7 +5928,7 @@ if (typeof window !== "undefined") {
         void setDashboardLiveCameraMode(!liveCamera.isEnabled());
       });
     }
-    wireNewBoardWizard();
+    registerWargameWizardFeatures();
     wireStageInteractions();
     if (!isOutputOrSsrPage()) {
       ensureBattlemapEditorModal();
