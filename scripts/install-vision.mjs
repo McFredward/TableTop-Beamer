@@ -10,8 +10,8 @@ import { pathToFileURL } from "node:url";
 import { getCameraModelPresets } from "../src/server/camera-vision.mjs";
 import { localVisionOptions } from "../src/server/managed-vision.mjs";
 
-const edgeCheckpoints = (getCameraModelPresets().find(model => model.id === "nemesis")?.checkpoints ?? [])
-  .filter(item => item.backend === "onnx");
+const primaryModel = getCameraModelPresets().find(m => Array.isArray(m.checkpoints) && m.checkpoints.some(c => c.backend === "onnx"));
+const edgeCheckpoints = (primaryModel?.checkpoints ?? []).filter(item => item.backend === "onnx");
 const edge = edgeCheckpoints.find(item => item.releaseTag);
 const release = `https://github.com/McFredward/TableTop-Beamer/releases/download/${edge.releaseTag}`;
 const files = [

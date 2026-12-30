@@ -3449,7 +3449,7 @@ if (!isFinalOutput) {
     const board = boards?.find(b => b.boardId === boardId || b.id === boardId);
     if (!board) return null;
     try {
-      const frame = readBitmap(bitmap, isClassicNemesisBoard(boardId));
+      const frame = readBitmap(bitmap, isClassicNemesisBoard(board));
       const reg = await registerCameraBoard(board, frame, AbortSignal.timeout(7000));
       cachedRegistration = {
         boardId,

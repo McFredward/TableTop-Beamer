@@ -1,20 +1,19 @@
-// Track positions are measured in each board's printed artwork. X positions
-// use a 1600-pixel-wide reference and Y is normalized to the artwork height.
-const trackLayout = new Map([
-  ["nemesis-board-a", {
-    y: 0.9514,
-    round: [895, 934, 973, 1012, 1051, 1090, 1129, 1192, 1231, 1269, 1308, 1347, 1385, 1424, 1462, 1523],
-    destruction: [96, 137, 174, 236, 274, 313, 369],
-  }],
-  ["nemesis-board-b", {
-    y: 0.9632,
-    round: [895, 934, 972, 1011, 1050, 1089, 1128, 1190, 1229, 1268, 1307, 1346, 1385, 1423, 1462, 1520],
-    destruction: [99, 138, 177, 237, 275, 314, 370],
-  }],
-]);
+// Track positions are declared per board under `board.cameraTracks.trackLayout`
+// (X positions in a 1600-pixel-wide reference, Y normalized to artwork height).
+export function getBoardTrackLayout(board) {
+  const layout = board?.cameraTracks?.trackLayout;
+  if (!layout || typeof layout !== "object") return null;
+  if (!Number.isFinite(Number(layout.y)) || !Array.isArray(layout.round) || !Array.isArray(layout.destruction)) {
+    return null;
+  }
+  return layout;
+}
 
-export function isClassicNemesisBoard(id) {
-  return trackLayout.has(id);
+export function isClassicNemesisBoard(boardOrId) {
+  if (boardOrId && typeof boardOrId === "object") {
+    return Boolean(getBoardTrackLayout(boardOrId));
+  }
+  return false;
 }
 
 const rules = {
@@ -42,7 +41,7 @@ function animationFor(board, kind) {
 }
 
 export function trackAnimationBindings(board) {
-  if (!isClassicNemesisBoard(board.boardId)) return [];
+  if (!getBoardTrackLayout(board)) return [];
   return ["round", "self-destruct"].flatMap(track => {
     const definition = animationFor(board, track);
     const scope = track === "round" ? "room" : "inside";
@@ -183,7 +182,7 @@ export function makeGameLayout(definition, cameraBoard, width, height) {
     const effect = animationFor(definition, kind);
     return [kind, effect && { id: effect.id, name: effect.name }];
   }));
-  const tracks = trackLayout.get(definition.boardId);
+  const tracks = getBoardTrackLayout(definition);
   const roundSlots = tracks?.round.map((x, i) => ({ x, value: 15 - i, track: "round" })) ?? [];
   const destructionSlots = tracks?.destruction.map((x, i) => ({ x, value: 6 - i, track: "self-destruct" })) ?? [];
   const slots = [...roundSlots, ...destructionSlots].map(slot => {

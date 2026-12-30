@@ -1,4 +1,4 @@
-// Unified multimodal AI provider layer for the Nemesis AI Xeno Player.
+// Unified multimodal AI provider layer for TableTop Beamer add-ons.
 // Supports stateful multi-turn CLI sessions for ALL providers:
 //   - Official Subscription CLIs: Claude Code (`claude`), OpenAI Codex (`codex`), Antigravity (`agy`)
 //   - API-Key Stateful CLIs: Anthropic API via `claude --bare` (`ANTHROPIC_API_KEY`),
@@ -120,187 +120,6 @@ function estimateInstallProgress(record) {
   return { progress, elapsedSec, stage };
 }
 
-export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
-  type: "object",
-  additionalProperties: false,
-  required: ["action", "publicDirective", "thoughtProcess", "tacticalMemory"],
-  properties: {
-    action: { type: "string", enum: ["play", "pass"] },
-    cardId: { type: ["string", "null"] },
-    mode: { type: ["string", "null"], enum: ["move", "attack", "effect", null] },
-    keepCardId: { type: ["string", "null"] },
-    move: {
-      type: ["object", "null"],
-      additionalProperties: false,
-      properties: {
-        fromRoom: { type: "string" },
-        toRoom: { type: "string" },
-        corridorNumber: { type: ["integer", "null"] },
-        intruderType: { type: "string" },
-        breakDoor: { type: "boolean" },
-      },
-      required: ["fromRoom", "toRoom", "corridorNumber", "intruderType", "breakDoor"],
-    },
-    attack: {
-      type: ["object", "null"],
-      additionalProperties: false,
-      properties: {
-        room: { type: "string" },
-        intruderType: { type: "string" },
-        targetCharacter: { type: "string" },
-      },
-      required: ["room", "intruderType", "targetCharacter"],
-    },
-    effect: {
-      type: ["object", "null"],
-      additionalProperties: false,
-      properties: {
-        targetRoom: { type: ["string", "null"] },
-        targetCharacter: { type: ["string", "null"] },
-        intruderType: { type: ["string", "null"] },
-        coordinatedMoves: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              fromRoom: { type: "string" },
-              toRoom: { type: "string" },
-            },
-            required: ["fromRoom", "toRoom"],
-          },
-        },
-        affectedRooms: {
-          type: "array",
-          items: { type: "string" },
-        },
-      },
-      required: ["targetRoom", "targetCharacter", "intruderType", "coordinatedMoves", "affectedRooms"],
-    },
-    publicDirective: { type: "string" },
-    thoughtProcess: { type: "string" },
-    clarificationQuestion: { type: ["string", "null"] },
-    observedTableSpots: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          cx: { type: "number" },
-          cy: { type: "number" },
-          cw: { type: "number" },
-          ch: { type: "number" },
-          category: { type: ["string", "null"] },
-          label: { type: ["string", "null"] },
-        },
-        required: ["cx", "cy", "cw", "ch"],
-      },
-    },
-    tacticalMemory: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        revealedRooms: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              room: { type: "string" },
-              tileName: { type: "string" },
-            },
-            required: ["room", "tileName"],
-          },
-        },
-        characterRoster: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              ringColor: { type: "string" },
-              characterName: { type: "string" },
-              boardPosition: { type: "string" },
-              room: { type: ["string", "null"] },
-              status: { type: "string" },
-            },
-            required: ["ringColor", "characterName", "boardPosition", "room", "status"],
-          },
-        },
-        corpseRooms: {
-          type: "array",
-          items: { type: "string" },
-        },
-        suspectedPlayerPlans: {
-          type: "array",
-          items: { type: "string" },
-        },
-        intruderTracking: {
-          type: "array",
-          items: { type: "string" },
-        },
-        strategyNotes: { type: "string" },
-      },
-      required: ["revealedRooms", "characterRoster", "corpseRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
-    },
-  },
-});
-
-export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
-  type: "object",
-  additionalProperties: false,
-  required: ["identifiedSlots", "chosenSlotIndex", "chosenCardId", "detectedCardTitle", "detectedCardText", "reasoningPublic", "thoughtProcess"],
-  properties: {
-    identifiedSlots: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          slotIndex: { type: "integer" },
-          cardId: { type: "string" },
-          confidence: { type: "number" },
-        },
-        required: ["slotIndex", "cardId", "confidence"],
-      },
-    },
-    chosenSlotIndex: { type: "integer" },
-    chosenCardId: { type: "string" },
-    detectedCardTitle: { type: "string" },
-    detectedCardText: { type: "string" },
-    reasoningPublic: { type: "string" },
-    thoughtProcess: { type: "string" },
-  },
-});
-
-export const XENO_SCOUT_HIGHLIGHTS_SCHEMA = Object.freeze({
-  type: "object",
-  additionalProperties: false,
-  required: ["rooms", "tableSpots"],
-  properties: {
-    rooms: {
-      type: "array",
-      items: { type: "string" },
-    },
-    tableSpots: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          cx: { type: "number" },
-          cy: { type: "number" },
-          cw: { type: "number" },
-          ch: { type: "number" },
-          category: { type: ["string", "null"] },
-          label: { type: ["string", "null"] },
-        },
-        required: ["cx", "cy", "cw", "ch"],
-      },
-    },
-  },
-});
-
 export function resolveFastScoutModel(providerId, configuredModel = "") {
   if (providerId === "claude-code-cli") return "haiku";
   if (providerId === "anthropic-api") return "claude-haiku-4-5";
@@ -309,64 +128,6 @@ export function resolveFastScoutModel(providerId, configuredModel = "") {
   // Codex OAuth and Antigravity CLI use account-scoped model allowlists; stay on configured model with effort=low.
   return configuredModel || "";
 }
-
-export const XENO_CHAT_SCHEMA = Object.freeze({
-  type: "object",
-  additionalProperties: false,
-  required: ["reply", "action", "thoughtProcess", "tacticalMemory"],
-  properties: {
-    reply: { type: "string" },
-    action: { type: "string", enum: ["reply_only", "update_memory", "replay_last_turn"] },
-    thoughtProcess: { type: "string" },
-    tacticalMemory: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        revealedRooms: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              room: { type: "string" },
-              tileName: { type: "string" },
-            },
-            required: ["room", "tileName"],
-          },
-        },
-        characterRoster: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              ringColor: { type: "string" },
-              characterName: { type: "string" },
-              boardPosition: { type: "string" },
-              room: { type: ["string", "null"] },
-              status: { type: "string" },
-            },
-            required: ["ringColor", "characterName", "boardPosition", "room", "status"],
-          },
-        },
-        corpseRooms: {
-          type: "array",
-          items: { type: "string" },
-        },
-        suspectedPlayerPlans: {
-          type: "array",
-          items: { type: "string" },
-        },
-        intruderTracking: {
-          type: "array",
-          items: { type: "string" },
-        },
-        strategyNotes: { type: "string" },
-      },
-      required: ["revealedRooms", "characterRoster", "corpseRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
-    },
-  },
-});
 
 // Convert JSON Schema with union types ["string","null"] into Gemini's OpenAPI-subset schema.
 export function toGeminiSchema(schema) {
@@ -1242,11 +1003,11 @@ export function createXenoAiProviders({
         max_tokens: 1800,
         system: systemPrompt,
         tools: [{
-          name: "submit_xeno_decision",
-          description: "Submit the structured Nemesis AI Intruder Player decision.",
+          name: "submit_structured_decision",
+          description: "Submit the structured JSON decision.",
           input_schema: schema,
         }],
-        tool_choice: { type: "tool", name: "submit_xeno_decision" },
+        tool_choice: { type: "tool", name: "submit_structured_decision" },
         messages: [{ role: "user", content }],
       }),
       signal,
@@ -1423,7 +1184,7 @@ export function createXenoAiProviders({
   }
 
   async function callCliProvider({
-    providerId, model, effort, apiKey = null, sessionId, systemPrompt, userPrompt, images, schema, signal,
+    providerId, model, effort, apiKey = null, sessionId, systemPrompt, userPrompt, images, schema = { type: "object" }, signal,
   }) {
     const workspaceDir = await ensureCliWorkspace();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-"));
@@ -1441,7 +1202,7 @@ export function createXenoAiProviders({
       // On resumed CLI sessions, rules + board topology + reference chart are already in session context;
       // omitting the repeated ~9KB system prompt cuts input tokens and speeds up Turn 2+ across all CLIs!
       const promptPrefix = sessionId
-        ? "Continue the active Nemesis Hive Mind match using the official rules, board topology, and miniature reference chart already established in this session."
+        ? "Continue the active tabletop AI session using the rules, board layout, and visual references already established in this session."
         : systemPrompt;
 
       if (providerId === "codex-cli" || providerId === "openai-api") {
@@ -1616,7 +1377,7 @@ export function createXenoAiProviders({
       apiKey,
       model,
       systemPrompt: "Respond strictly with JSON.",
-      userPrompt: 'Return {"ok": true, "reply": "Hive Mind online"}',
+      userPrompt: 'Return {"ok": true, "reply": "AI provider online"}',
       images: [],
       schema,
       signal,
@@ -1635,7 +1396,7 @@ export function createXenoAiProviders({
     systemPrompt,
     userPrompt,
     images = [],
-    schema = XENO_TURN_DECISION_SCHEMA,
+    schema = { type: "object" },
     signal,
   }) {
     const isApiKeyProvider = ["anthropic-api", "openai-api", "google-api"].includes(providerId);
@@ -1658,6 +1419,7 @@ export function createXenoAiProviders({
     systemPrompt,
     userPrompt,
     images = [],
+    schema,
     signal,
   } = {}) {
     const configuredModel = credentialsStore.getModel(providerId);
@@ -1670,7 +1432,7 @@ export function createXenoAiProviders({
       systemPrompt,
       userPrompt,
       images,
-      schema: XENO_SCOUT_HIGHLIGHTS_SCHEMA,
+      schema,
       signal,
     });
   }
@@ -1699,7 +1461,7 @@ export function createXenoAiProviders({
       effort: effortOverride,
       apiKeyOverride,
       systemPrompt: "Respond strictly with JSON.",
-      userPrompt: 'Return {"ok": true, "reply": "Hive Mind online"}',
+      userPrompt: 'Return {"ok": true, "reply": "AI provider online"}',
       images: [],
       schema: pingSchema,
     });

@@ -100,7 +100,8 @@
       exportButton?.addEventListener("click", async () => {
         const boardId = state.boardId;
         if (!boardId) { setStatus("No board selected."); return; }
-        if (boardId === "wargame") { setStatus("The built-in Wargame / RPG mode cannot be exported."); return; }
+        const activeBoard = typeof getBoard === "function" ? getBoard(boardId) : null;
+        if (activeBoard?.exportable === false) { setStatus("This board cannot be exported as a board package."); return; }
         try {
           setStatus(`Preparing package for ${boardId}… (bundling assets, this can take a moment)`);
           const resp = await fetch(`/api/boards/bundle-export?boardId=${encodeURIComponent(boardId)}`);

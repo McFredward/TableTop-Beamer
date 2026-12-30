@@ -27,12 +27,13 @@ import {
 } from "../page/domain/xeno-ai.js";
 import { getAttackCard, getEventCard } from "../page/domain/xeno-ai-cards.js";
 import { isXenoAiSupportedBoard } from "../page/domain/xeno-ai-topology.js";
-import { buildXenoSpokenNarration } from "../../../src/server/xeno-ai-voice.mjs";
+import { buildXenoSpokenNarration } from "./xeno-ai-narration.mjs";
 import {
   XENO_CARD_SCAN_SCHEMA,
   XENO_CHAT_SCHEMA,
+  XENO_SCOUT_HIGHLIGHTS_SCHEMA,
   XENO_TURN_DECISION_SCHEMA,
-} from "../../../src/server/xeno-ai-providers.mjs";
+} from "./xeno-ai-schemas.mjs";
 import {
   buildCardScanPrompt,
   buildCardScanSystemPrompt,
@@ -1085,6 +1086,7 @@ export function createXenoAiEngine({
         scoutTimer = setTimeout(abortScout, 15_000);
         void providers.invokeFastScout({
           systemPrompt: buildFastScoutSystemPrompt(),
+          schema: XENO_SCOUT_HIGHLIGHTS_SCHEMA,
           userPrompt: buildFastScoutPrompt({
             boardId,
             boardObservation: currentObs,

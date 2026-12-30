@@ -308,9 +308,10 @@
       overlay.style.visibility = isEmpty ? "hidden" : "";
     }
     if (deleteBtn) {
-      const isBuiltinWargame = ctx.state?.boardId === "wargame";
-      deleteBtn.hidden = isBuiltinWargame;
-      deleteBtn.disabled = isEmpty || isBuiltinWargame;
+      const activeBoard = ctx.getBoard?.(ctx.state?.boardId);
+      const isProtectedBoard = Boolean(activeBoard?.builtin || activeBoard?.deletable === false || activeBoard?.exportable === false);
+      deleteBtn.hidden = isProtectedBoard;
+      deleteBtn.disabled = isEmpty || isProtectedBoard;
     }
   }
 

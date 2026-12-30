@@ -163,8 +163,7 @@
     const addonBoard = boardObj?.platform?.addon?.board;
     if (addonBoard && (addonBoard.showPlatformFeatures === true || addonBoard.hideWargameDock === false)) return true;
     if (cat === "boardgame" || cat === "addon" || boardObj?.addonId) return false;
-    return boardId === "wargame"
-      || cat === "wargame"
+    return cat === "wargame"
       || cat === "rpg"
       || document.body?.dataset?.platformWargameMode === "1"
       || Boolean(window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.());

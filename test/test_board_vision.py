@@ -14,6 +14,7 @@ except ImportError as error:
     raise unittest.SkipTest("Run with the TT-Beamer vision Python environment") from error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "builtin-addons" / "nemesis" / "scripts"))
 
 from board_context_review import refine_board_context, review_anchors
 from board_vision import predict_tiled, refine_small_objects, resize_detections

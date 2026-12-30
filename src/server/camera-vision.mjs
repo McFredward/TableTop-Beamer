@@ -38,21 +38,24 @@ export function getCameraModelPresets() {
   return [...registeredCameraModels.values()];
 }
 
-function seedCameraModelPresetsFromBuiltinAddons() {
-  const builtinDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "builtin-addons");
-  if (!existsSync(builtinDir)) return;
-  try {
-    for (const entry of readdirSync(builtinDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      const modelsPath = path.join(builtinDir, entry.name, "camera-models.json");
-      if (!existsSync(modelsPath)) continue;
-      const parsed = JSON.parse(readFileSync(modelsPath, "utf8"));
-      if (Array.isArray(parsed?.models)) registerCameraModelPresets(parsed.models);
-    }
-  } catch { /* ignore */ }
+function seedCameraModelPresetsFromAddons() {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  for (const folder of ["builtin-addons", "extensions"]) {
+    const dir = path.join(rootDir, folder);
+    if (!existsSync(dir)) continue;
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name.endsWith("-data")) continue;
+        const modelsPath = path.join(dir, entry.name, "camera-models.json");
+        if (!existsSync(modelsPath)) continue;
+        const parsed = JSON.parse(readFileSync(modelsPath, "utf8"));
+        if (Array.isArray(parsed?.models)) registerCameraModelPresets(parsed.models);
+      }
+    } catch { /* ignore */ }
+  }
 }
 
-seedCameraModelPresetsFromBuiltinAddons();
+seedCameraModelPresetsFromAddons();
 registerCameraModelPresets(cameraModelPresets?.models ?? []);
 
 function validContours(contours) {

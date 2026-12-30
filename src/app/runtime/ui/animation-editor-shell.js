@@ -255,7 +255,7 @@
           ? ctx.getBoard(next)
           : (Array.isArray(boards) ? boards.find(b => b?.id === next) : null);
         const nextCat = String(nextBoardObj?.platform?.gameCategory || nextBoardObj?.gameCategory || "").trim().toLowerCase();
-        const nextIsWargame = nextCat === "boardgame" ? false : (next === "wargame" || nextCat === "wargame" || nextCat === "rpg");
+        const nextIsWargame = nextCat === "boardgame" ? false : (nextCat === "wargame" || nextCat === "rpg");
         if (nextIsWargame && state.scope !== "brush") {
           state.scope = "brush";
         } else if (!nextIsWargame && state.scope === "brush") {
@@ -411,7 +411,12 @@
       state.scope = scope;
     } else {
       const activeBoardId = getEditorBoardId();
-      if (activeBoardId === "wargame" || window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.()) {
+      const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : [];
+      const activeBoardObj = typeof ctx.getBoard === "function"
+        ? ctx.getBoard(activeBoardId)
+        : (Array.isArray(boards) ? boards.find(b => b?.id === activeBoardId) : null);
+      const activeCat = String(activeBoardObj?.platform?.gameCategory || activeBoardObj?.gameCategory || "").trim().toLowerCase();
+      if (activeCat === "wargame" || activeCat === "rpg" || window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.()) {
         state.scope = "brush";
       } else if (state.scope === "brush") {
         state.scope = "room";

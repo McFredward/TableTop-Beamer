@@ -14,19 +14,45 @@ const EDGECRAFTER_LEGAL_FILES = Object.freeze([
   ["EdgeCrafter-NOTICE.md", "8ca0bdf4c7f6c17d1b201c4b7936071ac884c7220e9f3cc85d8c992ed6f3d69d"],
 ]);
 
-function getModelCheckpoints(modelId = "nemesis", root = process.cwd()) {
-  let models = getCameraModelPresets();
-  let model = models.find(m => m.id === modelId) || models[0] || null;
-  if (!model && root) {
-    // Fallback for standalone unit tests importing managed-vision.mjs before add-on discovery runs.
-    const builtinPath = resolve(root, "builtin-addons", modelId, "camera-models.json");
-    if (existsSync(builtinPath)) {
+function resolveDefaultVisionModelId(root = process.cwd()) {
+  const models = getCameraModelPresets();
+  if (models.length > 0) return models[0].id;
+  if (root) {
+    for (const folder of ["extensions", "builtin-addons"]) {
+      const dir = resolve(root, folder);
+      if (!existsSync(dir)) continue;
       try {
-        const parsed = JSON.parse(readFileSync(builtinPath, "utf8"));
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name.endsWith("-data")) continue;
+          const p = resolve(dir, entry.name, "camera-models.json");
+          if (!existsSync(p)) continue;
+          const parsed = JSON.parse(readFileSync(p, "utf8"));
+          if (Array.isArray(parsed?.models) && parsed.models.length > 0) {
+            registerCameraModelPresets(parsed.models);
+            return parsed.models[0].id;
+          }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  return "";
+}
+
+function getModelCheckpoints(modelId = "", root = process.cwd()) {
+  const effectiveId = modelId || resolveDefaultVisionModelId(root);
+  let models = getCameraModelPresets();
+  let model = (effectiveId ? models.find(m => m.id === effectiveId) : null) || models[0] || null;
+  if (!model && effectiveId && root) {
+    for (const folder of ["extensions", "builtin-addons"]) {
+      const p = resolve(root, folder, effectiveId, "camera-models.json");
+      if (!existsSync(p)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(p, "utf8"));
         if (Array.isArray(parsed?.models)) {
           registerCameraModelPresets(parsed.models);
           models = getCameraModelPresets();
-          model = models.find(m => m.id === modelId) || models[0] || null;
+          model = models.find(m => m.id === effectiveId) || models[0] || null;
+          if (model) break;
         }
       } catch { /* ignore */ }
     }
@@ -35,8 +61,12 @@ function getModelCheckpoints(modelId = "nemesis", root = process.cwd()) {
   const onnxCheckpoints = checkpoints
     .filter(checkpoint => checkpoint.backend === "onnx" && checkpoint.fileName)
     .map(checkpoint => `.vision/${checkpoint.fileName}`);
+  const pthCheckpoints = checkpoints
+    .filter(checkpoint => checkpoint.backend !== "onnx" && checkpoint.fileName)
+    .map(checkpoint => `.vision/${checkpoint.fileName}`);
   const latestRelease = checkpoints.find(checkpoint => checkpoint.backend === "onnx" && checkpoint.releaseTag && checkpoint.fileName) ?? null;
-  return { model, checkpoints, onnxCheckpoints, latestRelease };
+  const fallbackPth = pthCheckpoints[0] || (effectiveId ? `.vision/${effectiveId}.pth` : "");
+  return { model, modelId: model?.id || effectiveId, checkpoints, onnxCheckpoints, pthCheckpoints, fallbackPth, latestRelease };
 }
 
 function fileInfo(path) {
@@ -69,8 +99,8 @@ function normalizeVisionRelPath(raw) {
   return cleaned;
 }
 
-function presetCheckpointId(checkpoint) {
-  return `.vision/${checkpoint.fileName || "nemesis.pth"}`;
+function presetCheckpointId(checkpoint, fallbackId = "model") {
+  return `.vision/${checkpoint.fileName || `${fallbackId}.pth`}`;
 }
 
 function listCustomVisionCheckpoints(root, knownIds) {
@@ -125,19 +155,19 @@ export function inspectVisionSettings({ root, env = process.env, platform = proc
     : configuredCheckpointRaw;
   const selectedMode = effectiveConfiguredCheckpoint ? "manual" : "auto";
   const resolvedCheckpoint = normalizeVisionRelPath(options.checkpoint);
-  const { checkpoints: presetList, onnxCheckpoints, latestRelease } = getModelCheckpoints(options.modelId || "nemesis", root);
+  const { modelId: resolvedModelId, checkpoints: presetList, onnxCheckpoints, fallbackPth, latestRelease } = getModelCheckpoints(options.modelId, root);
   const autoInstalledPreset = onnxCheckpoints.find(file => isFile(resolve(root, file)))
-    || (isFile(resolve(root, ".vision/nemesis.pth")) ? ".vision/nemesis.pth" : null);
+    || (fallbackPth && isFile(resolve(root, fallbackPth)) ? fallbackPth : null);
   const autoCheckpoint = autoInstalledPreset
-    || (latestRelease ? presetCheckpointId(latestRelease) : ".vision/nemesis.pth");
+    || (latestRelease ? presetCheckpointId(latestRelease, resolvedModelId || "model") : fallbackPth);
 
   const knownIds = new Set();
   const checkpoints = presetList.map((item) => {
-    const id = presetCheckpointId(item);
+    const id = presetCheckpointId(item, resolvedModelId || "model");
     knownIds.add(id);
     const fullPath = resolve(root, id);
     const st = fileInfo(fullPath);
-    const fileName = item.fileName || "nemesis.pth";
+    const fileName = item.fileName || `${resolvedModelId || "model"}.pth`;
     const downloadable = Boolean(item.releaseTag && item.fileName && item.checkpointSha256);
     const isLatestRelease = Boolean(latestRelease && item === latestRelease);
     return {
@@ -186,7 +216,7 @@ export function inspectVisionSettings({ root, env = process.env, platform = proc
   const resolvedEntry = allCheckpoints.find(c => c.id === resolvedCheckpoint) || null;
 
   return {
-    modelId: options.modelId || "nemesis",
+    modelId: options.modelId || resolvedModelId || "",
     enabled: options.enabled,
     autostartDisabled: env.TT_BEAMER_VISION_AUTOSTART === "0",
     selectedMode,
@@ -216,8 +246,8 @@ export function saveVisionSettings({ root, checkpoint, device, env = process.env
       delete next.checkpoint;
     } else {
       const normalized = normalizeVisionRelPath(checkpoint);
-      const { checkpoints: presetList } = getModelCheckpoints(settings.modelId || "nemesis", root);
-      const presetIds = new Set(presetList.map(presetCheckpointId));
+      const { checkpoints: presetList, modelId: resolvedModelId } = getModelCheckpoints(settings.modelId, root);
+      const presetIds = new Set(presetList.map(c => presetCheckpointId(c, resolvedModelId || "model")));
       const isPreset = presetIds.has(normalized);
       const customMatch = /^\.vision\/([^/\\]+\.(?:onnx|pth))$/i.exec(normalized);
       const isSafeCustomFile = Boolean(
@@ -299,10 +329,10 @@ async function downloadVerifiedFile(url, targetPath, expectedSha256, { onProgres
   }
 }
 
-export async function downloadVisionCheckpoint({ root, checkpoint, onProgress, fetchImpl = fetch }) {
+export async function downloadVisionCheckpoint({ root, checkpoint, modelId = "", onProgress, fetchImpl = fetch }) {
   const normalized = normalizeVisionRelPath(checkpoint);
-  const { checkpoints: presetList } = getModelCheckpoints("nemesis", root);
-  const preset = presetList.find(item => presetCheckpointId(item) === normalized);
+  const { checkpoints: presetList, modelId: resolvedModelId } = getModelCheckpoints(modelId, root);
+  const preset = presetList.find(item => presetCheckpointId(item, resolvedModelId || "model") === normalized);
   if (!preset || !preset.releaseTag || !preset.fileName || !preset.checkpointSha256) {
     throw new Error("Selected checkpoint is not an official downloadable release");
   }
@@ -356,28 +386,28 @@ export function localVisionOptions({ root, env = process.env, platform = process
   const get = (key, envKey) => env[envKey] || (typeof settings[key] === "string" ? settings[key] : undefined);
   const explicitPython = get("python", "TT_BEAMER_VISION_PYTHON");
   const explicitCheckpoint = get("checkpoint", "TT_BEAMER_VISION_CHECKPOINT");
-  const { onnxCheckpoints } = getModelCheckpoints(get("modelId", "TT_BEAMER_VISION_MODEL_ID") || "nemesis", root);
+  const { onnxCheckpoints, fallbackPth, modelId: resolvedModelId } = getModelCheckpoints(get("modelId", "TT_BEAMER_VISION_MODEL_ID"), root);
   const checkpoint = explicitCheckpoint || onnxCheckpoints
-    .find(file => isFile(resolve(root, file))) || ".vision/nemesis.pth";
-  const onnx = checkpoint.toLowerCase().endsWith(".onnx");
+    .find(file => isFile(resolve(root, file))) || fallbackPth;
+  const onnx = Boolean(checkpoint) && checkpoint.toLowerCase().endsWith(".onnx");
   const python = explicitPython || (!onnx && !isFile(localPython) && isFile(installedPython) ? installedPython : localPython);
   const enabled = env.TT_BEAMER_VISION_AUTOSTART === "0" ? false : Boolean(
-    env.TT_BEAMER_VISION_AUTOSTART === "1" || explicitPython || explicitCheckpoint || isFile(resolve(root, checkpoint)),
+    env.TT_BEAMER_VISION_AUTOSTART === "1" || explicitPython || explicitCheckpoint || (checkpoint && isFile(resolve(root, checkpoint))),
   );
-  return { root, enabled, python, checkpoint, modelId: get("modelId", "TT_BEAMER_VISION_MODEL_ID"),
+  return { root, enabled, python, checkpoint, modelId: get("modelId", "TT_BEAMER_VISION_MODEL_ID") || resolvedModelId || undefined,
     pythonConfigured: Boolean(explicitPython), checkpointConfigured: Boolean(explicitCheckpoint),
     device: get("device", "TT_BEAMER_VISION_DEVICE") ?? (onnx ? "auto" : "cpu"), roi: get("roi", "TT_BEAMER_VISION_ROI"),
     tileSize: get("tileSize", "TT_BEAMER_VISION_TILE_SIZE") || (Number.isSafeInteger(settings.tileSize) ? settings.tileSize : undefined) };
 }
 
-export function createManagedVision({ root, python, checkpoint, modelId = "nemesis", device = "cpu", roi, tileSize, vision,
+export function createManagedVision({ root, python, checkpoint, modelId = "", device = "cpu", roi, tileSize, vision,
   enabled = Boolean(python || checkpoint), start = spawn, now = Date.now }) {
   let current = {
     python,
     checkpoint,
     executable: python && resolve(root, python),
     weights: checkpoint && resolve(root, checkpoint),
-    modelId: modelId || "nemesis",
+    modelId: modelId || resolveDefaultVisionModelId(root),
     device: device || "cpu",
     roi,
     tileSize,
@@ -422,7 +452,7 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
     if (time < retryAt || !["not-connected", "disconnected", "error"].includes(status.phase)) return;
     try {
       if (!isFile(weights)) {
-        console.warn(`[vision] Trained checkpoint missing: ${weights ?? ".vision/nemesis.pth"}`);
+        console.warn(`[vision] Trained checkpoint missing: ${weights ?? "(no checkpoint configured)"}`);
         retry("checkpoint");
         return;
       }
@@ -482,7 +512,7 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
       if (shuttingDown) return;
       const nextPython = next.python !== undefined ? next.python : current.python;
       const nextCheckpoint = next.checkpoint !== undefined ? next.checkpoint : current.checkpoint;
-      const nextModelId = next.modelId || current.modelId || "nemesis";
+      const nextModelId = next.modelId || current.modelId || resolveDefaultVisionModelId(root);
       const nextDevice = next.device || current.device || "cpu";
       const nextRoi = next.roi !== undefined ? next.roi : current.roi;
       const nextTileSize = next.tileSize !== undefined ? next.tileSize : current.tileSize;

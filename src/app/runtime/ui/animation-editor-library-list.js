@@ -464,7 +464,7 @@
       : (Array.isArray(boards) ? boards.find(b => b?.id === boardId) : null);
     const cat = String(boardObj?.platform?.gameCategory || boardObj?.gameCategory || "").trim().toLowerCase();
     if (cat === "boardgame") return false;
-    return boardId === "wargame" || cat === "wargame" || cat === "rpg";
+    return cat === "wargame" || cat === "rpg";
   }
 
   function renderScopeTabs() {

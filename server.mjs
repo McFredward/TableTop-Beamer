@@ -181,13 +181,13 @@ let visionDownloadState = {
 };
 function buildVisionSettingsPayload() {
   const settings = inspectVisionSettings({ root: ROOT_DIR });
-  const modelId = settings.modelId || "nemesis";
+  const modelId = settings.modelId || getCameraModelPresets()[0]?.id || "";
   return {
     settings,
-    status: cameraVision.modelStatus(modelId),
+    status: modelId ? cameraVision.modelStatus(modelId) : { phase: "not-connected" },
     automation: cameraAutomation.status(),
     cameraConnected: Boolean(cameraInput().latestFrame()),
-    managed: managedVision.manages(modelId),
+    managed: modelId ? managedVision.manages(modelId) : false,
     download: { ...visionDownloadState },
   };
 }
@@ -7296,7 +7296,7 @@ const server = createServer(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       try {
         const visionInfo = inspectVisionSettings({ root: ROOT_DIR });
-        const modelId = visionInfo.modelId || "nemesis";
+        const modelId = visionInfo.modelId || getCameraModelPresets()[0]?.id || "";
         const { filename, zipBuffer } = diagnosticCollector.buildBundle({
           buildZip: buildZipArchive,
           getSystemSnapshot: () => ({

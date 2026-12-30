@@ -11,12 +11,12 @@ import {
 } from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
 import {
   buildVenvEnv,
-  buildXenoSpokenNarration,
   createXenoVoiceService,
   resolvePiperArchiveSpec,
   resolveTorchWheelIndexes,
   wrapPcm16MonoToWav,
 } from "../src/server/xeno-ai-voice.mjs";
+import { buildXenoSpokenNarration } from "../builtin-addons/nemesis/server/xeno-ai-narration.mjs";
 import { createXenoAiEngine } from "../builtin-addons/nemesis/server/xeno-ai-engine.mjs";
 import { createXenoAiRouteHandler } from "../builtin-addons/nemesis/server/xeno-ai-routes.mjs";
 

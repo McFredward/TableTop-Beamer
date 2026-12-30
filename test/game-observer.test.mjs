@@ -8,8 +8,12 @@ function polygon(x, y, w, h) {
   return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
 }
 
+const nemesisBoardADef = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-a.json", import.meta.url), "utf8")).board;
+const nemesisBoardBDef = JSON.parse(readFileSync(new URL("../builtin-addons/nemesis/boards/nemesis-board-b.json", import.meta.url), "utf8")).board;
+
 const board = {
   boardId: "nemesis-board-a",
+  cameraTracks: nemesisBoardADef.cameraTracks,
   roomCatalog: [
     { id: "room", name: "005", polygon: polygon(0.08, 0.10, 0.31, 0.30) },
     { id: "other", name: "015", polygon: polygon(0.48, 0.10, 0.30, 0.30) },
@@ -31,8 +35,8 @@ const layout = makeGameLayout(board, { at: ({ x, y }) => ({ x: x * 1920, y: y * 
 test("track analysis samples the slot heights of both Nemesis sides", () => {
   const frame = { width: 960, height: 540, pixels: new Uint8Array(960 * 540) };
   const registration = { at: ({ x, y }) => ({ x: x * frame.width, y: y * frame.height }) };
-  for (const [side, centerY] of [["a", 0.9514], ["b", 0.9632]]) {
-    const definition = { ...board, boardId: `nemesis-board-${side}` };
+  for (const [side, centerY, srcBoard] of [["a", 0.9514, nemesisBoardADef], ["b", 0.9632, nemesisBoardBDef]]) {
+    const definition = { ...board, boardId: `nemesis-board-${side}`, cameraTracks: srcBoard.cameraTracks };
     const { slots } = makeGameLayout(definition, registration, frame.width, frame.height);
     const beads = prepareTrackBeads(slots, registration, frame, frame);
     assert.ok(beads.some(slot => slot.track === "round"));

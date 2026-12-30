@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { createXenoAiEngine } from "../builtin-addons/nemesis/server/xeno-ai-engine.mjs";
 import { mergeTacticalMemory, normalizeRingColor } from "../builtin-addons/nemesis/page/domain/xeno-ai.js";
-import { XENO_TURN_DECISION_SCHEMA, toGeminiSchema } from "../src/server/xeno-ai-providers.mjs";
+import { toGeminiSchema } from "../src/server/xeno-ai-providers.mjs";
+import { XENO_TURN_DECISION_SCHEMA } from "../builtin-addons/nemesis/server/xeno-ai-schemas.mjs";
 import {
   PLAYSTYLE_PROFILES,
   buildCardScanPrompt,

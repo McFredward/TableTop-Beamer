@@ -110,6 +110,7 @@ export function createGenericAiTtsService({
       }
     },
 
+    getVoiceClip: (clipId) => voiceService?.getClip?.(clipId) ?? null,
     async speak({ text, language = null, voiceModel = null, voiceProfile = null } = {}) {
       const clean = String(text || "").trim();
       if (!clean) return { ok: false, error: "Empty narration text." };
@@ -691,6 +692,7 @@ export function createPlatformExtensionHost({
     has: (id) => extensions.has(id),
     getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
     speak: (opts) => aiTtsService ? aiTtsService.speak(opts) : Promise.resolve({ ok: false, synthesized: false }),
+    getVoiceClip: (clipId) => aiTtsService?.getVoiceClip?.(clipId) ?? null,
     getAiProviderStatus: () => aiTtsService?.getProviderStatus?.() ?? Promise.resolve({
       configured: false,
       ready: false,

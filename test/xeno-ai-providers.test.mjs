@@ -6,6 +6,10 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { createXenoCredentialsStore, maskApiKey } from "../src/server/xeno-ai-credentials.mjs";
 import {
+  XENO_SCOUT_HIGHLIGHTS_SCHEMA,
+  XENO_TURN_DECISION_SCHEMA,
+} from "../builtin-addons/nemesis/server/xeno-ai-schemas.mjs";
+import {
   buildOfficialInstallCommand,
   createXenoAiProviders,
   extractJsonFromText,
@@ -13,8 +17,6 @@ import {
   parseAgyModelsOutput,
   resolveFastScoutModel,
   toGeminiSchema,
-  XENO_SCOUT_HIGHLIGHTS_SCHEMA,
-  XENO_TURN_DECISION_SCHEMA,
 } from "../src/server/xeno-ai-providers.mjs";
 
 test("credentials store masks keys, persists with 0600, and supports env fallback", async () => {

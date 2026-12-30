@@ -784,6 +784,23 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET /api/platform/tts/clip/:clipId — serve synthesized Core TTS audio clip for any add-on
+      const ttsClipMatch = /^\/api\/platform\/tts\/clip\/([a-z0-9-]+)$/i.exec(routePath);
+      if (ttsClipMatch && req.method === "GET") {
+        const clip = extensionHost?.getVoiceClip?.(ttsClipMatch[1]) ?? null;
+        if (!clip?.buffer) {
+          sendJson(res, 404, { error: "Voice clip not found or expired." });
+          return true;
+        }
+        res.writeHead(200, {
+          "Content-Type": clip.mimeType || "audio/wav",
+          "Content-Length": clip.buffer.length,
+          "Cache-Control": "no-store",
+        });
+        res.end(clip.buffer);
+        return true;
+      }
+
       // POST /api/platform/tts/speak — synthesize/speak short game narration via TableTop Beamer's TTS engine
       if (routePath === "/api/platform/tts/speak" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;

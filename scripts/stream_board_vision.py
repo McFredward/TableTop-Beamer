@@ -16,13 +16,45 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from board_context_review import refine_board_context
 from board_marker_shape import marker_features
 from board_vision import (
     SMALL_OBJECT_CROP_SIZE, SMALL_PROPOSAL_THRESHOLD, add_tile_option, parse_roi,
     predict_tiled, refine_small_objects, resize_detections,
 )
-from lockdown_token_review import review_lockdown_tokens
+
+
+def _load_optional_addon_hook(module_name, attr_name, fallback):
+    root = Path(__file__).resolve().parents[1]
+    script_dirs = [
+        *sorted((root / "extensions").glob("*/scripts")),
+        *sorted((root / "builtin-addons").glob("*/scripts")),
+        root / "scripts",
+    ]
+    for sdir in script_dirs:
+        if (sdir / f"{module_name}.py").is_file():
+            sdir_str = str(sdir)
+            if sdir_str not in sys.path:
+                sys.path.insert(0, sdir_str)
+            try:
+                mod = __import__(module_name)
+                fn = getattr(mod, attr_name, None)
+                if callable(fn):
+                    return fn
+            except Exception:
+                continue
+    return fallback
+
+
+refine_board_context = _load_optional_addon_hook(
+    "board_context_review",
+    "refine_board_context",
+    lambda _detail, _image, detections, _thresh, recent, _reduced, **_kw: (detections, recent),
+)
+review_lockdown_tokens = _load_optional_addon_hook(
+    "lockdown_token_review",
+    "review_lockdown_tokens",
+    lambda _analysis, detections, _names, _np: detections,
+)
 
 
 def _load_camera_model_presets():

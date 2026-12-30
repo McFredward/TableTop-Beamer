@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "builtin-addons" / "nemesis" / "scripts"))
 
 from lockdown_token_review import (
     classify_autodestruction_token,
