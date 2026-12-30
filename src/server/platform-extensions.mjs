@@ -146,6 +146,8 @@ export function createPlatformExtensionHost({
   hostHelpers = {},
 }) {
   const extensions = new Map();
+  const publicMetaCache = new Map(); // extensionId -> lightweight public meta (without rawBoard / room geometry)
+  const virtualBoardCache = new Map(); // boardId (lowercase) -> cached virtual board object
   const apiRoutes = []; // [{ extensionId, prefix, handler }]
   const lifecycleHooks = new Map(); // extensionId -> { isBoardOverlayActive, onBoardChanged, onTrackReading, getLiveSnapshotSlice }
   const addonAssets = new Map(); // routePath -> { extensionId, filePath, allowedBaseDir }
@@ -288,9 +290,45 @@ export function createPlatformExtensionHost({
     };
   }
 
+  function stripHeavyBoardDescriptor(board) {
+    if (!board || typeof board !== "object") return board;
+    const {
+      rawBoard: _rawBoard,
+      rooms: _rooms,
+      clusters: _clusters,
+      playAreas: _playAreas,
+      selectedPlayAreaId: _selPa,
+      roomFx: _roomFx,
+      insideFx: _insideFx,
+      outsideFx: _outsideFx,
+      defaultAnimations: _defAnims,
+      ...lightweight
+    } = board;
+    return lightweight;
+  }
+
   function toPublicMeta(entry) {
-    const { handleAction: _ha, handleRequest, init: _init, dispose: _dispose, ...meta } = entry;
-    return { ...meta, hasHttpRoutes: typeof handleRequest === "function" };
+    const cached = publicMetaCache.get(entry.id);
+    if (cached && cached._record === entry) return cached.meta;
+    const { handleAction: _ha, handleRequest, init: _init, dispose: _dispose, initPromise: _ip, ...meta } = entry;
+    const lightBoard = meta.board ? stripHeavyBoardDescriptor(meta.board) : null;
+    const lightBoards = Array.isArray(meta.boards)
+      ? meta.boards.map(stripHeavyBoardDescriptor)
+      : undefined;
+    const publicMeta = {
+      ...meta,
+      board: lightBoard,
+      ...(lightBoards ? { boards: lightBoards } : {}),
+      hasHttpRoutes: typeof handleRequest === "function",
+    };
+    publicMetaCache.set(entry.id, { _record: entry, meta: publicMeta });
+    return publicMeta;
+  }
+
+  function clearBoardCachesFor(extensionId = null) {
+    if (extensionId) publicMetaCache.delete(extensionId);
+    else publicMetaCache.clear();
+    virtualBoardCache.clear();
   }
 
   function register(extension) {
@@ -310,6 +348,9 @@ export function createPlatformExtensionHost({
     const outputAudioModule = normalizeExtensionRoutePath(extension.id, extension.outputAudioModule);
     const bootModules = Array.isArray(extension.bootModules)
       ? [...new Set(extension.bootModules.map(p => normalizeExtensionRoutePath(extension.id, p)).filter(Boolean))]
+      : [];
+    const outputBootModules = Array.isArray(extension.outputBootModules)
+      ? [...new Set(extension.outputBootModules.map(p => normalizeExtensionRoutePath(extension.id, p)).filter(Boolean))]
       : [];
     const rawBoards = Array.isArray(extension.boards) && extension.boards.length > 0
       ? extension.boards
@@ -358,6 +399,7 @@ export function createPlatformExtensionHost({
       models,
       ...(cameraModels.length > 0 ? { cameraModels } : {}),
       ...(bootModules.length > 0 ? { bootModules } : {}),
+      ...(outputBootModules.length > 0 ? { outputBootModules } : {}),
       dashboardModule,
       settingsModule,
       outputModule,
@@ -369,6 +411,7 @@ export function createPlatformExtensionHost({
       initPromise: null,
     };
     extensions.set(extension.id, record);
+    clearBoardCachesFor(extension.id);
     if (record.init) {
       try {
         record.initPromise = Promise.resolve(record.init(buildHostApi(record.id))).catch((err) => {
@@ -402,6 +445,7 @@ export function createPlatformExtensionHost({
     const existing = extensions.get(extensionId);
     if (!existing || existing.builtin) return false;
     extensions.delete(extensionId);
+    clearBoardCachesFor(extensionId);
     lifecycleHooks.delete(extensionId);
     for (let i = apiRoutes.length - 1; i >= 0; i -= 1) {
       if (apiRoutes[i].extensionId === extensionId) apiRoutes.splice(i, 1);
@@ -478,12 +522,26 @@ export function createPlatformExtensionHost({
     return [...extensions.values()].map(toPublicMeta);
   }
 
+  function getOrBuildVirtualBoard(record, boardDesc) {
+    const key = String(boardDesc?.id || "").trim().toLowerCase();
+    if (!key) return null;
+    const hit = virtualBoardCache.get(key);
+    if (hit && hit._record === record) return hit.board;
+    const built = buildVirtualAddonBoard(toPublicMeta(record), boardDesc);
+    if (built) virtualBoardCache.set(key, { _record: record, board: built });
+    return built;
+  }
+
   function getExtensionBoards() {
     const out = [];
     for (const record of extensions.values()) {
-      const meta = toPublicMeta(record);
-      const virtualBoards = buildVirtualAddonBoards(meta);
-      if (virtualBoards.length) out.push(...virtualBoards);
+      const list = Array.isArray(record.boards) && record.boards.length > 0
+        ? record.boards
+        : (record.board ? [record.board] : []);
+      for (const b of list) {
+        const built = getOrBuildVirtualBoard(record, b);
+        if (built) out.push(built);
+      }
     }
     return out;
   }
@@ -491,13 +549,15 @@ export function createPlatformExtensionHost({
   function getExtensionBoard(boardId) {
     const target = String(boardId || "").trim().toLowerCase();
     if (!target) return null;
+    const hit = virtualBoardCache.get(target);
+    if (hit && extensions.get(hit._record?.id) === hit._record) return hit.board;
     for (const record of extensions.values()) {
       const list = Array.isArray(record.boards) && record.boards.length > 0
         ? record.boards
         : (record.board ? [record.board] : []);
       const match = list.find(b => b?.id === target);
       if (match) {
-        return buildVirtualAddonBoard(toPublicMeta(record), match);
+        return getOrBuildVirtualBoard(record, match);
       }
     }
     return null;
@@ -556,7 +616,7 @@ export function createPlatformExtensionHost({
         : (record.board ? [record.board] : []);
       for (const b of list) {
         if (!b?.editable) continue;
-        const built = buildVirtualAddonBoard(toPublicMeta(record), b);
+        const built = getOrBuildVirtualBoard(record, b);
         if (built) out.push(built);
       }
     }

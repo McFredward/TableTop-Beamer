@@ -43,7 +43,7 @@ import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import { isIPv4 } from "node:net";
 import { readFile, writeFile, stat, appendFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
-import { createReadStream, existsSync, readFileSync, readdirSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { spawn } from "node:child_process";
@@ -470,6 +470,8 @@ function getPlatformCameraCalibrationMap(boardId) {
   return { profileId, grid, surface };
 }
 
+const configuredBoardCache = new Map(); // safeFileName -> { mtimeMs, size, board }
+
 // RPG / Wargame automatic figure detection worker archived in v2.3.0 (see docs/archive/wargame-figure-detection-and-mask.md).
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
@@ -488,6 +490,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
   broadcastPreviewStamp: (boardId, stamp) => broadcastPlatformPreviewStamp(boardId, stamp),
   broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
   onExtensionsChanged: async ({ op = "update", extId = null } = {}) => {
+    configuredBoardCache.clear();
     try {
       await ensureAssetManifestOnBoot();
     } catch (err) {
@@ -5209,12 +5212,25 @@ function computeAssetHash(buffer) {
   return createHash("sha256").update(buffer).digest("hex").substring(0, 12);
 }
 
-async function synthesizeAssetManifestFromDisk() {
+async function synthesizeAssetManifestFromDisk(existing = null) {
+  const priorMap = existing?.hashByPath && typeof existing.hashByPath === "object"
+    ? existing.hashByPath
+    : {};
   const manifest = {
     schema: ASSET_MANIFEST_SCHEMA,
     generatedAt: new Date().toISOString(),
     hashByPath: {},
   };
+  async function hashOrReuse(url, filePath) {
+    const fileStat = await stat(filePath);
+    const mtimeIso = fileStat.mtime.toISOString();
+    const prior = priorMap[url];
+    if (prior && typeof prior.hash === "string" && prior.size === fileStat.size && prior.mtime === mtimeIso) {
+      return { hash: prior.hash, size: prior.size, mtime: prior.mtime };
+    }
+    const buf = await readFile(filePath);
+    return { hash: computeAssetHash(buf), size: buf.length, mtime: mtimeIso };
+  }
   for (const config of [ANIMATION_RESOURCE_CONFIG, SOUND_RESOURCE_CONFIG]) {
     let entries = [];
     try {
@@ -5229,14 +5245,8 @@ async function synthesizeAssetManifestFromDisk() {
       if (!config.extensions.has(ext)) continue;
       const absolute = path.join(config.absoluteDir, filename);
       try {
-        const buf = await readFile(absolute);
-        const fileStat = await stat(absolute);
         const url = `/resources/${config.folder}/${filename}`;
-        manifest.hashByPath[url] = {
-          hash: computeAssetHash(buf),
-          size: buf.length,
-          mtime: fileStat.mtime.toISOString(),
-        };
+        manifest.hashByPath[url] = await hashOrReuse(url, absolute);
       } catch (err) {
         console.warn(
           `[asset-manifest] failed to hash ${absolute}:`,
@@ -5261,13 +5271,7 @@ async function synthesizeAssetManifestFromDisk() {
     const ext = path.extname(url).replace(/^\./, "").toLowerCase();
     if (!cfg.extensions.has(ext)) continue;
     try {
-      const buf = await readFile(entry.filePath);
-      const fileStat = await stat(entry.filePath);
-      manifest.hashByPath[url] = {
-        hash: computeAssetHash(buf),
-        size: buf.length,
-        mtime: fileStat.mtime.toISOString(),
-      };
+      manifest.hashByPath[url] = await hashOrReuse(url, entry.filePath);
     } catch { /* ignore unreadable add-on resource */ }
   }
   return manifest;
@@ -5275,7 +5279,7 @@ async function synthesizeAssetManifestFromDisk() {
 
 async function ensureAssetManifestOnBoot() {
   const existing = await loadAssetManifest();
-  const synthesized = await synthesizeAssetManifestFromDisk();
+  const synthesized = await synthesizeAssetManifestFromDisk(existing);
   // Preserve existing mtime where the hash matches (avoid touching mtime on
   // every boot just because the file was re-stat'd). Idempotent: re-running
   // yields identical output as long as the bytes on disk are unchanged.
@@ -8600,19 +8604,35 @@ process.on("SIGINT", () => void shutdownServer());
 process.on("SIGTERM", () => void shutdownServer());
 
 function readConfiguredBoard(boardId) {
-  try {
-    const safeFileName = sanitizeBoardFileName(boardId);
-    if (!safeFileName) return null;
-    const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
-    const inner = outer?.board ?? outer;
-    if (isOrphanedAddonOverride(inner)) return null;
-    return mergeAddonMetadataIntoStoredBoard(inner);
-  } catch {
-    const builtinBoard = builtinAddons?.getBoard?.(boardId) ?? readBuiltinBoardPackageSync(ROOT_DIR, boardId);
-    if (builtinBoard) return builtinBoard;
-    const addon = platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
-    return addon ? enrichAddonBoardWithPlatformState(addon) : null;
+  const safeFileName = sanitizeBoardFileName(boardId);
+  if (!safeFileName) return null;
+  const filePath = path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`);
+  if (existsSync(filePath)) {
+    try {
+      const st = statSync(filePath);
+      const hit = configuredBoardCache.get(safeFileName);
+      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+        return hit.board;
+      }
+      const outer = JSON.parse(readFileSync(filePath, "utf8"));
+      const inner = outer?.board ?? outer;
+      if (isOrphanedAddonOverride(inner)) {
+        configuredBoardCache.set(safeFileName, { mtimeMs: st.mtimeMs, size: st.size, board: null });
+        return null;
+      }
+      const merged = mergeAddonMetadataIntoStoredBoard(inner);
+      configuredBoardCache.set(safeFileName, { mtimeMs: st.mtimeMs, size: st.size, board: merged });
+      return merged;
+    } catch {
+      configuredBoardCache.delete(safeFileName);
+    }
+  } else {
+    configuredBoardCache.delete(safeFileName);
   }
+  const builtinBoard = builtinAddons?.getBoard?.(boardId) ?? readBuiltinBoardPackageSync(ROOT_DIR, boardId);
+  if (builtinBoard) return builtinBoard;
+  const addon = platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
+  return addon ? enrichAddonBoardWithPlatformState(addon) : null;
 }
 
 // Phase 26: read defaultAnimations from the board's unified JSON

@@ -291,7 +291,7 @@ test("drawRoomComposition checks cluster membership without allocating buildClus
     { id: "room-1" },
     metrics,
   );
-  // Noise flicker in unlit room-3 -> draws red emergency flicker; in lit room-1 -> suppressed by solid-color sibling.
+  // Noise flicker in unlit room-3 -> draws red emergency flicker; in lit room-1 -> cuts solid-color on off-gate AND draws white flicker on on-gate.
   sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.drawRoomComposition(
     { boardId: "nemesis-lockdown-a", type: "noise-flicker", roomAssetType: "coded", roomAssetRef: "hull-flicker", intensity: 1 },
     0.5,
@@ -309,6 +309,7 @@ test("drawRoomComposition checks cluster membership without allocating buildClus
   assert.deepEqual(drawCalls, [
     { effectType: "solid-color", flickerColorHex: null },
     { effectType: "hull-flicker", flickerColorHex: "#ff2a1f" },
+    { effectType: "hull-flicker", flickerColorHex: null },
   ]);
 });
 

@@ -4,18 +4,26 @@
 import { createAddonClientContext } from "../../lib/addon-sdk.js";
 import { createAddonStoreModal } from "./addon-store-modal.js";
 
-const SSR_POLL_INTERVAL_MS = 1500;
+const SSR_POLL_INTERVAL_MS = 60_000;
 const REMOVE_ARM_TIMEOUT_MS = 4500;
 const DISMISSED_ADDON_UPDATE_KEY = "ttb-dismissed-addon-updates";
 const loadedAddonBootModules = new Set();
+const SSR_SKIP_DASHBOARD_MODULE_RE = /(?:platform-controls|xeno-ai-controls|addon-ai-|battlemap-(?:library|editor)-modal)/i;
 
-async function ensureAddonBootModules(extensionsList) {
+async function ensureAddonBootModules(extensionsList, { ssrOnly = false } = {}) {
   if (!Array.isArray(extensionsList) || extensionsList.length === 0) return;
   const loads = [];
   for (const ext of extensionsList) {
-    if (!ext?.id || !Array.isArray(ext.bootModules)) continue;
+    if (!ext?.id) continue;
     const prefix = `/extensions/${ext.id}/`;
-    for (const modUrl of ext.bootModules) {
+    const candidates = ssrOnly
+      ? (Array.isArray(ext.outputBootModules)
+        ? ext.outputBootModules
+        : (Array.isArray(ext.bootModules)
+          ? ext.bootModules.filter(u => typeof u === "string" && !SSR_SKIP_DASHBOARD_MODULE_RE.test(u))
+          : []))
+      : (Array.isArray(ext.bootModules) ? ext.bootModules : []);
+    for (const modUrl of candidates) {
       if (typeof modUrl !== "string" || !modUrl.startsWith(prefix) || loadedAddonBootModules.has(modUrl)) continue;
       loadedAddonBootModules.add(modUrl);
       loads.push(
@@ -183,11 +191,11 @@ function initSsrOutputHost() {
 
   async function pollExtensions() {
     try {
-      const response = await fetch("/api/platform/extensions", { cache: "no-store" });
+      const response = await fetch("/api/platform/extensions?ssr=1", { cache: "no-store" });
       if (!response.ok) return;
       const data = await response.json();
       extensions = Array.isArray(data?.extensions) ? data.extensions : [];
-      await ensureAddonBootModules(extensions);
+      await ensureAddonBootModules(extensions, { ssrOnly: true });
       if (typeof data?.activeBoardId === "string" && data.activeBoardId) {
         activeBoardId = data.activeBoardId;
       } else {
@@ -206,6 +214,9 @@ function initSsrOutputHost() {
       activeBoardId = nextId;
       void syncMountedOutput();
     }
+  });
+  window.addEventListener("ttb:extensions-changed", () => {
+    void pollExtensions();
   });
 
   void pollExtensions();
@@ -735,6 +746,7 @@ function initDashboardExtensionsHost() {
     syncDashboardHostVisibility();
     try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
     try { window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(); } catch {}
+    try { window.dispatchEvent(new CustomEvent("ttb:addon-mounted", { detail: { addonId: null, boardId: null, cameraEffects: true } })); } catch {}
   }
 
   async function syncMountedAddonForBoard(board) {
@@ -794,19 +806,21 @@ function initDashboardExtensionsHost() {
       || targetBoard.platform?.addon?.board
       || addonMeta.board
       || {};
+    const hasCameraEffects = boardDesc.cameraEffects === true || boardDesc.hideCameraEffectsSwitch === false;
     if (document.body) {
       document.body.dataset.addonActive = "1";
       document.body.dataset.addonBoardId = targetBoard.id;
       document.body.dataset.addonHideClassic = boardDesc.hideClassicBoardPanels === false ? "0" : "1";
       document.body.dataset.addonHideWargame = (boardDesc.hideWargameDock === false || boardDesc.showPlatformFeatures === true) ? "0" : "1";
       document.body.dataset.addonHideXeno = boardDesc.hideXenoAiPanel === false ? "0" : "1";
-      document.body.dataset.addonHideCameraFx = boardDesc.hideCameraEffectsSwitch === false ? "0" : "1";
+      document.body.dataset.addonHideCameraFx = hasCameraEffects ? "0" : "1";
       document.body.dataset.addonHideRoomLabels = boardDesc.hideRoomLabels === true ? "1" : "0";
       const disableRoomClick = typeof boardDesc.disableBuiltinRoomClick === "boolean"
         ? boardDesc.disableBuiltinRoomClick
         : boardDesc.hideClassicBoardPanels !== false;
       document.body.dataset.addonDisableRoomClick = disableRoomClick ? "1" : "0";
     }
+    try { window.dispatchEvent(new CustomEvent("ttb:addon-mounted", { detail: { addonId: addonMeta.id, boardId: targetBoard.id, cameraEffects: hasCameraEffects } })); } catch {}
 
     const sdk = createAddonClientContext({
       addonId: addonMeta.id,

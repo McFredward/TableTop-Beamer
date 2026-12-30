@@ -482,6 +482,12 @@ export function defineAddonBoard(addonId, rawBoard) {
   const disableBuiltinRoomClick = typeof rawBoard.disableBuiltinRoomClick === "boolean"
     ? rawBoard.disableBuiltinRoomClick
     : hideClassicBoardPanels;
+  const cameraEffects = typeof rawBoard.cameraEffects === "boolean"
+    ? rawBoard.cameraEffects
+    : (typeof rawBoard.hideCameraEffectsSwitch === "boolean"
+      ? !rawBoard.hideCameraEffectsSwitch
+      : (!hideClassicBoardPanels && !isLiveCam));
+  const hideCameraEffectsSwitch = !cameraEffects;
 
   return {
     id,
@@ -510,7 +516,8 @@ export function defineAddonBoard(addonId, rawBoard) {
     disableBuiltinRoomClick,
     hideWargameDock: rawBoard.hideWargameDock !== false,
     hideXenoAiPanel: rawBoard.hideXenoAiPanel !== false,
-    hideCameraEffectsSwitch: rawBoard.hideCameraEffectsSwitch !== false,
+    cameraEffects,
+    hideCameraEffectsSwitch,
     hideRoomLabels: rawBoard.hideRoomLabels === true,
     showPlatformFeatures: rawBoard.showPlatformFeatures === true,
     projectionManagedByAddon: rawBoard.projectionManagedByAddon === true,
@@ -758,6 +765,19 @@ export function validateAddonManifest(raw) {
     }
   }
 
+  for (const listField of ["bootModules", "outputBootModules"]) {
+    if (raw[listField] !== undefined && raw[listField] !== null) {
+      if (!Array.isArray(raw[listField]) || raw[listField].length > 16) {
+        errors.push(`\`${listField}\` must be an array of up to 16 module paths under '/extensions/${id}/'.`);
+      } else {
+        for (let i = 0; i < raw[listField].length; i += 1) {
+          if (!normalizeAddonRoutePath(id, raw[listField][i])) {
+            errors.push(`\`${listField}[${i}]\` must start with '/extensions/${id}/' and contain no '..' or spaces.`);
+          }
+        }
+      }
+    }
+  }
   if (raw.models !== undefined && raw.models !== null) {
     if (!Array.isArray(raw.models)) {
       errors.push("`models` must be an array of GitHub Release model descriptors.");

@@ -242,12 +242,14 @@ Declare a single `board: { ... }` or multiple boards via `boards: [ { id: "my-ga
 | `hideClassicBoardPanels` | `true` | Hides Nemesis/printed-board room & animation panels; set `false` for hybrid add-ons that combine custom controls with built-in TT-Beamer room/global animations |
 | `hideWargameDock` | `true` | Hides Wargame / RPG tools dock; set `false` for wargame companions that extend the dock |
 | `hideXenoAiPanel` | `true` | Hides Nemesis AI Intruder panel |
-| `hideCameraEffectsSwitch` | `true` | Hides Nemesis piece-recognition switch |
+| `cameraEffects` | `!hideClassicBoardPanels && camera.mode !== "live"` | Set `true` to display TableTop Beamer's native **Camera effects** switch and vision model progress indicator beside the Camera button (ideal for printed-board piece-recognition add-ons); set `false` for manual/live-camera boards or add-ons that mount a custom `sdk.setTopSwitch(...)` instead |
+| `hideCameraEffectsSwitch` | `!cameraEffects` | Legacy inverse alias of `cameraEffects` (prefer `cameraEffects: true \| false`) |
+| `outputBootModules` | `[]` | Optional list of `/extensions/<id>/...` render/HUD modules to pre-load inside `/ssr` without pulling dashboard-only UI scripts into the 60fps SSR renderer |
 | `showPlatformFeatures` | `false` | Set `true` to enable TableTop Beamer's modular tabletop tools (`physicalScale`, `measuringTools`, `layers`, `tableHud`) on this add-on board |
 | `editable` | `false` | Set `true` (with optional `rawBoard`) so users can edit rooms, animations, and settings in-place; user edits persist as a local override in `config/boards/<id>.json` without modifying the add-on |
 | `projectionManagedByAddon` | `false` | Signals that `/ssr` output is driven by `outputModule` |
 
-Built-in boards shipped with TableTop Beamer live under `builtin-addons/` using the exact same Board Package (`builtin-addons/frostpunk/`) and SDK (`builtin-addons/nemesis/`, `builtin-addons/wargame/`) contracts and pass `node scripts/validate-addon.mjs`.
+All official boards (**Nemesis & Nemesis Lockdown**, **Frostpunk**, and **Wargame / RPG**) live in their own repositories using these exact Board Package and SDK contracts and pass `node scripts/validate-addon.mjs`.
 
 ---
 
@@ -385,7 +387,7 @@ Add-ons that use an LLM (vision, rules Q&A, voice parsing, etc.) MUST NOT hardco
      },
    },
    ```
-   When installed, TableTop Beamer automatically adds a **My Game AI** tab under **Settings -> AI -> Add-ons** (and auto-selects it when opening Settings -> AI while your board is active). Uninstalling the add-on removes the tab automatically.
+   When installed, TableTop Beamer automatically shows your AI module tabs inside **Settings -> AI** whenever your board is selected (and selectable via the top-right Board dropdown, mirroring the Animation Editor). Uninstalling the add-on removes the tabs automatically.
 
 2. Mount the shared **AI Model Access** setup widget inside `addon-ai-settings.js`:
    ```js

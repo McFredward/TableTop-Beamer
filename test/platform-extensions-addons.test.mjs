@@ -3036,3 +3036,65 @@ test("platform-routes invokes onExtensionsChanged on install/uninstall/custom/lo
     "onExtensionsChanged must fire on install, uninstall, custom, and local-folder (not refresh)",
   );
 });
+
+test("platform-extensions strips rawBoard/rooms from public list, caches virtual boards, supports cameraEffects + outputBootModules, and ?ssr=1 skips catalog scans", async () => {
+  const host = createPlatformExtensionHost({ platformService: {}, getBoard: () => null });
+  const bigRooms = Array.from({ length: 40 }, (_, i) => ({
+    id: `r${i}`,
+    name: `Room ${i}`,
+    polygon: [[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1]],
+  }));
+  host.register({
+    id: "perf-game",
+    name: "Perf Game",
+    version: "1.0.0",
+    bootModules: ["/extensions/perf-game/hud.js", "/extensions/perf-game/platform-controls.js"],
+    outputBootModules: ["/extensions/perf-game/hud.js"],
+    board: {
+      id: "perf-board",
+      name: "Perf Board",
+      editable: true,
+      hideClassicBoardPanels: false,
+      cameraEffects: true,
+      rawBoard: { boardId: "perf-board", roomCatalog: bigRooms, roomFx: { animations: [] } },
+    },
+    handleAction: async () => ({ ok: true }),
+  });
+
+  const listed = host.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].board.cameraEffects, true);
+  assert.equal(listed[0].board.hideCameraEffectsSwitch, false);
+  assert.equal(listed[0].board.rawBoard, undefined, "Public /api/platform/extensions must strip heavy rawBoard payload");
+  assert.equal(listed[0].board.rooms, undefined, "Public /api/platform/extensions must strip heavy room polygons");
+  assert.deepEqual(listed[0].outputBootModules, ["/extensions/perf-game/hud.js"]);
+
+  // Virtual board lookup returns cached instance (no per-call structuredClone churn)
+  const b1 = host.getExtensionBoard("perf-board");
+  const b2 = host.getExtensionBoard("perf-board");
+  assert.equal(b1, b2, "getExtensionBoard must return cached virtual board object");
+  assert.equal(b1.roomCatalog.length, 40);
+
+  let getAvailableCalls = 0;
+  const routeHandler = createPlatformRouteHandler({
+    platformService: {},
+    extensionHost: host,
+    extensionInstaller: {
+      getAvailable: async () => { getAvailableCalls += 1; return []; },
+    },
+    isLocalControlRequest: () => true,
+    getActiveBoardId: () => "perf-board",
+    getBoard: () => b1,
+    parseJsonBody: async () => ({}),
+    sendJson: (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(data)); },
+  });
+
+  const ssrReq = createFakeReq({ url: "/api/platform/extensions?ssr=1", method: "GET" });
+  const ssrRes = createFakeRes();
+  await routeHandler(ssrReq, ssrRes, "/api/platform/extensions", new URLSearchParams("ssr=1"));
+  assert.equal(ssrRes.statusCode, 200);
+  assert.equal(getAvailableCalls, 0, "GET /api/platform/extensions?ssr=1 must skip extensionInstaller.getAvailable() disk scans");
+  const ssrBody = JSON.parse(ssrRes.bodyText());
+  assert.equal(ssrBody.activeBoardId, "perf-board");
+  assert.equal(ssrBody.extensions[0].board.rawBoard, undefined);
+});

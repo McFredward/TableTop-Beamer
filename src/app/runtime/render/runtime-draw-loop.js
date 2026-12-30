@@ -486,31 +486,25 @@
     const playbackAge = effectType === "city-workers" || effectType === "city-workers-lit" || effectType === "slime-seep"
       ? age
       : age * playbackSpeed;
-    // Opt-in coded-effect ⇒ solid-color coupling. When any running
+    // Opt-in coded-effect ⇒ existing light coupling. When any running
     // animation in this exact room resolves to a "breaking" coded
     // effect (hull-flicker or power-outage) AND its definition has
-    // breaksSolidColor=true, the effect's off-gate overrides the
-    // solid-color fill so the room actually goes dark instead of
-    // just rendering on top of a lit surface.
-    if (effectType === "solid-color") {
+    // breaksSolidColor=true, the effect's off-gate cuts the existing
+    // room light (solid-color / power-light) so the room goes genuinely
+    // dark between flashes while the flicker overlay still flashes in
+    // phase during the ON windows.
+    if (effectType === "solid-color" || effectType === "power-light") {
       const flickerGate = findActiveBreakingGate(animation.boardId, room?.id, "hull-flicker");
-      if (flickerGate && ctx.isHullFlickerLampOff(flickerGate.age, flickerGate.speed, flickerGate.intensity, flickerGate.seed)) {
+      if (flickerGate && ctx.isHullFlickerLampOff(flickerGate.age, 1, flickerGate.intensity, flickerGate.seed)) {
         return;
       }
       const outageGate = findActiveBreakingGate(animation.boardId, room?.id, "power-outage");
-      if (outageGate && ctx.isPowerOutageLampOff(outageGate.age, outageGate.speed, outageGate.intensity, outageGate.seed)) {
+      if (outageGate && ctx.isPowerOutageLampOff(outageGate.age, 1, outageGate.intensity, outageGate.seed)) {
         return;
       }
     }
-    // When a "breaking" coded effect in this exact room has the
-    // breaksSolidColor flag on AND a sibling solid-color animation
-    // is running in the same room, the effect is delivered purely
-    // by gating the solid-color fill on/off — the effect's own
-    // overlay would double up on top of the lamp. Suppress the
-    // effect visual in that case. In rooms without a solid-color
-    // sibling, the effect draws normally (unchanged).
     const roomDef = ctx.getRoomAnimationDefinitionById(animation.type, animation.boardId);
-    if (effectType === "hull-flicker" || effectType === "power-outage") {
+    if (effectType === "power-outage") {
       if (roomDef?.breaksSolidColor === true
           && roomHasSolidColorSibling(animation.boardId, room?.id)) {
         return;

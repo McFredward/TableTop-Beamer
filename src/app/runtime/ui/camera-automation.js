@@ -57,9 +57,24 @@ function isReplacedByLiveTrack() {
   return Boolean(document.body?.dataset?.platformCameraMode);
 }
 
+function isCameraEffectsSwitchHiddenByBoard() {
+  if (isReplacedByLiveTrack()) return true;
+  if (document.body?.dataset?.noBoards === "1") return true;
+  if (document.body?.dataset?.addonActive === "1" && document.body?.dataset?.addonHideCameraFx === "1") return true;
+  return false;
+}
+
+function syncSwitchVisibility() {
+  if (!button) return true;
+  const hidden = isCameraEffectsSwitchHiddenByBoard();
+  button.hidden = hidden;
+  if (hidden) showModelProgress([]);
+  return hidden;
+}
+
 function showModelProgress(models) {
   if (!modelProgress) return;
-  modelProgress.hidden = isReplacedByLiveTrack() || !models.length;
+  modelProgress.hidden = isCameraEffectsSwitchHiddenByBoard() || !models.length;
   const signature = JSON.stringify(models);
   if (signature === renderedModels) return;
   renderedModels = signature;
@@ -104,9 +119,7 @@ function show(state) {
     worker = undefined;
   }
   if (!button) return;
-  if (isReplacedByLiveTrack()) {
-    button.hidden = true;
-    showModelProgress([]);
+  if (syncSwitchVisibility()) {
     return;
   }
   const models = enabled ? state.modelProgress ?? [] : [];
@@ -153,7 +166,9 @@ async function request(options) {
 }
 
 if (button) {
-  if (!isReplacedByLiveTrack()) button.hidden = false;
+  syncSwitchVisibility();
+  window.addEventListener("ttb:board-changed", () => syncSwitchVisibility());
+  window.addEventListener("ttb:addon-mounted", () => syncSwitchVisibility());
   button.addEventListener("click", async () => {
     changing = true;
     revision++;

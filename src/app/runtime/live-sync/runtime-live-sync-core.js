@@ -1908,6 +1908,7 @@
               void (async () => {
                 try {
                   if (payload?.target === "extensions") {
+                    try { window.dispatchEvent(new CustomEvent("ttb:extensions-changed", { detail: payload })); } catch {}
                     await window.TT_BEAMER_RUNTIME_ZONE_LOADER?.loadExternalBoardZones?.();
                     await (window.TT_BEAMER_RUNTIME_FX_PANELS_INSIDE_OUTSIDE?.loadOutsideResourceAssets
                       || window.TT_BEAMER_RUNTIME_FX_PANELS?.loadOutsideResourceAssets)?.();

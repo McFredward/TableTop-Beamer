@@ -816,6 +816,17 @@ export function createPlatformRouteHandler({
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
         await builtinAddons?.ensureDiscovered?.();
         await extensionHost.ensureDiscovered?.();
+        const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
+        // Fast path for /ssr render tab: skip catalog/GitHub/disk scans completely!
+        if (searchParams.get("ssr") === "1") {
+          sendJson(res, 200, {
+            ok: true,
+            sdkVersion: extensionHost?.sdkVersion || null,
+            extensions: extensionHost.list(),
+            activeBoardId,
+          });
+          return true;
+        }
         // Never block startup or dashboard loading on GitHub reachability:
         // trigger background check (coalesced & TTL-cached) and respond immediately.
         if (searchParams.get("check") === "1" && extensionInstaller?.triggerBackgroundUpdateCheck) {
@@ -855,7 +866,6 @@ export function createPlatformRouteHandler({
         const activeProgress = extensionInstaller?.getActiveProgress?.() || null;
         const checkingUpdates = Boolean(extensionInstaller?.isCheckingUpdates?.());
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
-        const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
         const canRestart = Boolean(localClient && typeof canRestartServer === "function" && canRestartServer());
         sendJson(res, 200, {
           ok: true,
