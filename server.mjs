@@ -481,7 +481,7 @@ function getPlatformCameraCalibrationMap(boardId) {
   return { profileId, grid, surface };
 }
 
-// RPG / Wargame automatic figure detection worker archived in v2.3.0 (see docs/archive/wargame-figure-detection-and-mask.md).
+// RPG / Wargame automatic figure detection worker archived on branch `archive/wargame-figure-detection`.
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
