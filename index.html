@@ -1214,8 +1214,9 @@
         <div class="addons-panel-head">
           <h2>Add-ons</h2>
           <div class="addons-panel-head-actions">
-            <button id="addon-check-updates-btn" type="button" class="rd-btn rd-btn-ghost" hidden>Check updates</button>
             <button id="addon-open-custom-btn" type="button" class="rd-btn rd-btn-ghost" hidden>+ Add from GitHub</button>
+            <button id="addon-open-local-btn" type="button" class="rd-btn rd-btn-ghost" hidden>+ Local folder</button>
+            <button id="addon-check-updates-btn" type="button" class="rd-btn rd-btn-ghost" hidden>Check updates</button>
           </div>
         </div>
         <p class="settings-hint addon-trust-note">
@@ -1578,6 +1579,44 @@
       <div class="app-update-actions">
         <button id="addon-custom-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
         <button id="addon-custom-submit" class="rd-btn rd-btn-primary" type="submit">Add &amp; install</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="addon-local-dialog" class="camera-preview app-update-dialog addon-custom-dialog" aria-labelledby="addon-local-dialog-title">
+    <header class="camera-preview-header">
+      <h2 id="addon-local-dialog-title">Add local add-on folder</h2>
+      <span class="addon-badge is-accent">Local only</span>
+    </header>
+    <p class="camera-preview-status addon-custom-dialog-hint">
+      Select a local Git repository folder containing a Board Package (<code>package.json</code>) or an SDK add-on (<code>index.mjs</code>), then choose a branch. Removing the add-on later never deletes your local folder.
+    </p>
+    <form id="addon-local-form" class="addon-custom-dialog-form">
+      <label class="addon-custom-field">
+        <span>Local Git repository folder</span>
+        <div class="addon-local-path-row">
+          <input id="addon-local-path" type="text" autocomplete="off" spellcheck="false"
+            placeholder="D:\projects\my-addon" required />
+          <button id="addon-local-browse" class="rd-btn rd-btn-ghost" type="button">Browse…</button>
+        </div>
+      </label>
+      <label class="addon-custom-field">
+        <span>Branch</span>
+        <select id="addon-local-branch" disabled required>
+          <option value="">Select a Git folder first…</option>
+        </select>
+      </label>
+      <div id="addon-local-progress-wrap" class="addon-install-progress" hidden>
+        <div class="addon-install-progress-head">
+          <span id="addon-local-progress-label" class="addon-install-progress-label">Installing…</span>
+          <span id="addon-local-progress-detail" class="addon-install-progress-detail"></span>
+        </div>
+        <progress id="addon-local-progress" max="100" aria-label="Local add-on installation progress"></progress>
+      </div>
+      <p id="addon-local-dialog-status" class="addon-custom-dialog-status" role="status" aria-live="polite" hidden></p>
+      <div class="app-update-actions">
+        <button id="addon-local-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
+        <button id="addon-local-submit" class="rd-btn rd-btn-primary" type="submit">Add &amp; install</button>
       </div>
     </form>
   </dialog>

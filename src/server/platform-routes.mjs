@@ -1459,6 +1459,55 @@ export function createPlatformRouteHandler({
         restartServer();
         return true;
       }
+      if (routePath === "/api/platform/extensions/browse-folder" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to browse local folders." });
+          return true;
+        }
+        if (!extensionInstaller?.pickLocalFolderDialog) {
+          sendJson(res, 503, { error: "Folder browser is unavailable." });
+          return true;
+        }
+        req.resume();
+        const result = await extensionInstaller.pickLocalFolderDialog();
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/local-git-info" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to inspect local Git folders." });
+          return true;
+        }
+        if (!extensionInstaller?.inspectLocalGitRepo) {
+          sendJson(res, 503, { error: "Local Git inspector is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req);
+        const info = await extensionInstaller.inspectLocalGitRepo(body?.path ?? body?.folderPath ?? "");
+        sendJson(res, 200, info);
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/local-folder" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to add local add-on folders." });
+          return true;
+        }
+        if (!extensionInstaller?.addLocalFolder) {
+          sendJson(res, 503, { error: "Local folder installer is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req);
+        const result = await extensionInstaller.addLocalFolder({
+          folderPath: body?.path ?? body?.folderPath ?? "",
+          branch: body?.branch ?? body?.ref ?? "",
+        });
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
+        return true;
+      }
       if (routePath === "/api/platform/extensions/custom" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {

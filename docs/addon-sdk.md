@@ -402,9 +402,9 @@ How TableTop Beamer handles declared `models`:
   - TableTop Beamer checks `main` automatically on startup (and via **Settings -> Add-ons -> Check updates**):
     - Commits on `main` that do **not** change `version` (e.g. README or CI fixes) do **not** trigger an update notification.
     - As soon as `version` on `main` differs from the installed version, TableTop Beamer surfaces the update (`v1.0.0 -> v1.1.0`) in the startup update dialog and under **Settings -> Add-ons** — no PR to TableTop Beamer is needed for routine add-on updates.
-- **Local Custom GitHub Add-ons (for development & private testing):**
-  - Under **Settings -> Add-ons -> + Add from GitHub** on localhost, developers can paste any GitHub URL (`https://github.com/owner/repo`, defaults to `main`) in the modal dialog to add, install, check for updates, and remove an add-on **locally only**.
-  - Custom entries are stored exclusively in gitignored `config/extensions.local.json` (blocked from static HTTP access) and never committed to TableTop Beamer. For private repositories, TableTop Beamer falls back to local `git` / SSH credentials configured on the host PC.
+- **Local Custom GitHub & Local Git Folder Add-ons (for development & private testing):**
+  - Under **Settings -> Add-ons -> + Add from GitHub** or **+ Local folder** on localhost, developers can install an add-on directly from a GitHub URL or from any local Git repository folder on their PC (selecting both the folder via the native OS picker and the Git branch from a dropdown) **locally only**.
+  - Custom entries are stored exclusively in gitignored `config/extensions.local.json` (blocked from static HTTP access) and never committed to TableTop Beamer. Clicking **Remove** removes the add-on from TableTop Beamer without ever deleting or modifying your local Git repository folder on disk. For private GitHub repositories, TableTop Beamer falls back to local `git` / SSH credentials configured on the host PC.
 
 ---
 

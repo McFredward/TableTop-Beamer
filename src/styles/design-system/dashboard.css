@@ -9233,7 +9233,7 @@ body[data-addon-active="1"] #camera-model-progress {
   text-decoration: none;
 }
 
-.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-update-dialog) :is(button.rd-btn, a.rd-btn) {
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) :is(button.rd-btn, a.rd-btn) {
   height: auto;
   min-height: 32px;
   padding: 6px 12px;
@@ -9242,20 +9242,20 @@ body[data-addon-active="1"] #camera-model-progress {
   line-height: 1.25;
 }
 
-.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-update-dialog) :is(button.rd-btn-ghost, a.rd-btn-ghost) {
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) :is(button.rd-btn-ghost, a.rd-btn-ghost) {
   border: 1px solid var(--c-border-str);
   background: var(--c-surface);
   color: var(--c-text);
 }
 
 @media (hover: hover) {
-  .dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-update-dialog) :is(button.rd-btn-ghost, a.rd-btn-ghost):hover:not(:disabled) {
+  .dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) :is(button.rd-btn-ghost, a.rd-btn-ghost):hover:not(:disabled) {
     background: var(--c-surface-2);
     border-color: var(--c-border-str);
   }
 }
 
-.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-update-dialog) button.rd-btn-primary {
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) button.rd-btn-primary {
   background: var(--c-accent);
   border-color: transparent;
   color: var(--c-accent-fg);
@@ -9263,7 +9263,7 @@ body[data-addon-active="1"] #camera-model-progress {
 }
 
 @media (hover: hover) {
-  .dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-update-dialog) button.rd-btn-primary:hover:not(:disabled) {
+  .dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) button.rd-btn-primary:hover:not(:disabled) {
     background: var(--c-accent);
     color: var(--c-accent-fg);
     border-color: transparent;
@@ -9271,7 +9271,7 @@ body[data-addon-active="1"] #camera-model-progress {
   }
 }
 
-.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-update-dialog) button.rd-btn-primary:disabled {
+.dir-obsidian :is(#settings-addons-panel, #addon-custom-dialog, #addon-local-dialog, #addon-update-dialog) button.rd-btn-primary:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }
@@ -9333,7 +9333,8 @@ body[data-addon-active="1"] #camera-model-progress {
   color: var(--c-text-2);
 }
 
-.addon-custom-field input {
+.addon-custom-field input,
+.addon-custom-field select {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -9347,9 +9348,15 @@ body[data-addon-active="1"] #camera-model-progress {
   font-weight: 400;
 }
 
-.addon-custom-field input:focus {
+.addon-custom-field input:focus,
+.addon-custom-field select:focus {
   outline: none;
   border-color: var(--c-accent);
+}
+
+.addon-custom-field select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .addon-custom-dialog-status {
@@ -9361,6 +9368,28 @@ body[data-addon-active="1"] #camera-model-progress {
 
 .addon-custom-dialog-status.is-error {
   color: var(--c-danger, #ef4444);
+}
+
+.addon-local-path-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.addon-local-path-row input {
+  flex: 1 1 auto;
+}
+
+.addon-local-path-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.addon-local-path-meta {
+  font-family: var(--rd-font-mono, monospace);
+  font-size: 11px;
+  color: var(--c-text-2);
+  word-break: break-all;
 }
 
 .addon-install-progress {

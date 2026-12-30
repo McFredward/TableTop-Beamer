@@ -21,7 +21,7 @@ import { createPlatformService } from "../src/server/platform-service.mjs";
 import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
 import { shouldUseTableCalibration } from "../src/app/runtime/calibration/table-calibration.js";
 import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
-import { EXTENSION_CATALOG, loadExtensionCatalog, normalizeCatalogEntry, parseGithubAddonSource } from "../src/server/extension-catalog.mjs";
+import { EXTENSION_CATALOG, loadExtensionCatalog, normalizeCatalogEntry, parseGithubAddonSource, readDisabledDeveloperAddonIds } from "../src/server/extension-catalog.mjs";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
 import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
@@ -1993,6 +1993,249 @@ test("offline or hanging GitHub update checks never block startup or GET /api/pl
     const resOffline = await immediateOfflineInstaller.checkForUpdates({ force: true, background: true });
     assert.equal(resOffline.updatesAvailable, 0);
     assert.equal(resOffline.failed, 1);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("local Git folder add-ons require a Git repo, support branch selection, track main version updates, and Remove never deletes the user's folder", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const git = (cwd, args) => execFileSync("git", args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    stdio: "pipe",
+  }).toString("utf8").trim();
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-local-folder-addon-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const boardStorageDir = path.join(tmp, "config", "boards");
+    const boardAssetsDir = path.join(boardStorageDir, "assets");
+    const resourcesDir = path.join(tmp, "resources");
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    await mkdir(extensionsDir, { recursive: true });
+    await mkdir(boardStorageDir, { recursive: true });
+    await mkdir(boardAssetsDir, { recursive: true });
+    await mkdir(resourcesDir, { recursive: true });
+
+    // 0. Non-Git folder MUST be rejected (422)
+    const plainDir = path.join(tmp, "my-projects", "not-a-git-repo");
+    await mkdir(plainDir, { recursive: true });
+    await writeFile(
+      path.join(plainDir, "index.mjs"),
+      `export default { id: "plain", name: "Plain", version: "1.0.0", handleAction: async () => ({}) };\n`,
+      "utf8",
+    );
+
+    // 1. External SDK Git repository with TWO branches: `main` (v1.0.0) and `feat/beta` (v1.1.0-beta)
+    const extSdkSrc = path.join(tmp, "my-projects", "dice-local");
+    await mkdir(extSdkSrc, { recursive: true });
+    git(extSdkSrc, ["init", "-b", "main"]);
+    await writeFile(
+      path.join(extSdkSrc, "index.mjs"),
+      `export default { id: "dice-local", name: "Dice Local", version: "1.0.0", description: "Local SDK", handleAction: async () => ({ branch: "main" }) };\n`,
+      "utf8",
+    );
+    git(extSdkSrc, ["add", "."]);
+    git(extSdkSrc, ["commit", "-m", "v1.0.0 on main"]);
+    git(extSdkSrc, ["checkout", "-b", "feat/beta"]);
+    await writeFile(
+      path.join(extSdkSrc, "index.mjs"),
+      `export default { id: "dice-local", name: "Dice Local", version: "1.1.0-beta", description: "Beta branch", handleAction: async () => ({ branch: "feat/beta" }) };\n`,
+      "utf8",
+    );
+    git(extSdkSrc, ["add", "."]);
+    git(extSdkSrc, ["commit", "-m", "v1.1.0-beta on feat/beta"]);
+    // Stay checked out on `main` to verify installing `feat/beta` does NOT mutate working tree!
+    git(extSdkSrc, ["checkout", "main"]);
+
+    // 2. External Board Package Git repository (`main`, v2.0 -> later bumped to v2.1)
+    const extBpSrc = path.join(tmp, "my-projects", "dungeon-local");
+    await mkdir(path.join(extBpSrc, "config", "boards", "assets"), { recursive: true });
+    git(extBpSrc, ["init", "-b", "main"]);
+    await writeFile(path.join(extBpSrc, "config", "boards", "assets", "dungeon.png"), "PNG_LOCAL_V1", "utf8");
+    const writeBpManifest = (ver) => writeFile(path.join(extBpSrc, "package.json"), JSON.stringify({
+      schema: BOARD_PACKAGE_SCHEMA,
+      version: ver,
+      boardId: "dungeon-local",
+      board: {
+        boardId: "dungeon-local",
+        metadata: { name: `Dungeon Local ${ver}`, imageSrc: "/config/boards/assets/dungeon.png" },
+        roomCatalog: [],
+        roomClusters: [],
+      },
+      boardImagePath: "config/boards/assets/dungeon.png",
+      resourcePaths: [],
+    }), "utf8");
+    await writeBpManifest("2.0");
+    git(extBpSrc, ["add", "."]);
+    git(extBpSrc, ["commit", "-m", "board package v2.0"]);
+
+    // 3. In-place Git developer folder sitting directly inside extensions/in-place-dev/
+    const inPlaceDir = path.join(extensionsDir, "in-place-dev");
+    await mkdir(inPlaceDir, { recursive: true });
+    git(inPlaceDir, ["init", "-b", "main"]);
+    await writeFile(
+      path.join(inPlaceDir, "index.mjs"),
+      `export default { id: "in-place-dev", name: "In Place Dev", version: "0.5.0", handleAction: async () => ({ ok: true }) };\n`,
+      "utf8",
+    );
+    git(inPlaceDir, ["add", "."]);
+    git(inPlaceDir, ["commit", "-m", "in-place v0.5.0"]);
+
+    const adapter = createBoardPackageAddonAdapter({
+      rootDir: tmp,
+      boardStorageDir,
+      boardAssetsDir,
+      resourcesDir,
+    });
+    const host = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => null },
+      extensionsDir,
+      isExtensionDisabled: (id) => readDisabledDeveloperAddonIds(localCatalogPath).includes(String(id || "").toLowerCase()),
+    });
+    await host.discoverDirectory();
+    assert.equal(host.has("in-place-dev"), true);
+
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      boardPackageAdapter: adapter,
+      catalog: [],
+      localCatalogPath,
+    });
+
+    let isLocal = false;
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => isLocal,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const sameOrigin = { origin: "http://127.0.0.1:8787" };
+
+    // Remote client blocked from local Git folder endpoints
+    const remReq = createFakeReq({ url: "/api/platform/extensions/local-folder", method: "POST", headers: sameOrigin });
+    remReq._body = JSON.stringify({ path: extSdkSrc, branch: "main" });
+    const remRes = createFakeRes();
+    await routes(remReq, remRes, "/api/platform/extensions/local-folder", new URLSearchParams());
+    assert.equal(remRes.statusCode, 403);
+
+    isLocal = true;
+
+    // Non-Git folder rejected with 422 on both inspect and install
+    const badInfoReq = createFakeReq({ url: "/api/platform/extensions/local-git-info", method: "POST", headers: sameOrigin });
+    badInfoReq._body = JSON.stringify({ path: plainDir });
+    const badInfoRes = createFakeRes();
+    await routes(badInfoReq, badInfoRes, "/api/platform/extensions/local-git-info", new URLSearchParams());
+    assert.equal(badInfoRes.statusCode, 422);
+
+    // Inspect valid local Git repo -> returns both branches with defaultBranch='main'
+    const infoReq = createFakeReq({ url: "/api/platform/extensions/local-git-info", method: "POST", headers: sameOrigin });
+    infoReq._body = JSON.stringify({ path: extSdkSrc });
+    const infoRes = createFakeRes();
+    await routes(infoReq, infoRes, "/api/platform/extensions/local-git-info", new URLSearchParams());
+    assert.equal(infoRes.statusCode, 200);
+    const gitInfo = JSON.parse(infoRes.bodyText());
+    assert.equal(gitInfo.isGitRepo, true);
+    assert.equal(gitInfo.defaultBranch, "main");
+    assert.ok(gitInfo.branches.includes("main"));
+    assert.ok(gitInfo.branches.includes("feat/beta"));
+
+    // Install external SDK repo explicitly from `feat/beta` while user's working tree stays on `main`!
+    const addSdkReq = createFakeReq({ url: "/api/platform/extensions/local-folder", method: "POST", headers: sameOrigin });
+    addSdkReq._body = JSON.stringify({ path: extSdkSrc, branch: "feat/beta" });
+    const addSdkRes = createFakeRes();
+    await routes(addSdkReq, addSdkRes, "/api/platform/extensions/local-folder", new URLSearchParams());
+    assert.equal(addSdkRes.statusCode, 200);
+    const addedSdk = JSON.parse(addSdkRes.bodyText());
+    assert.equal(addedSdk.id, "dice-local");
+    assert.equal(addedSdk.version, "1.1.0-beta");
+    assert.equal(addedSdk.branch, "feat/beta");
+    assert.equal(host.has("dice-local"), true);
+    assert.equal(git(extSdkSrc, ["symbolic-ref", "--short", "HEAD"]), "main", "User's Git repo checkout must NOT be touched");
+    const sdkAvail = addedSdk.available.find(e => e.id === "dice-local");
+    assert.equal(sdkAvail.ref, "feat/beta");
+
+    // Install external Board Package Git repo from `main` -> bump version to 2.1 on `main` -> checkForUpdates detects offline!
+    const addBpReq = createFakeReq({ url: "/api/platform/extensions/local-folder", method: "POST", headers: sameOrigin });
+    addBpReq._body = JSON.stringify({ path: extBpSrc, branch: "main" });
+    const addBpRes = createFakeRes();
+    await routes(addBpReq, addBpRes, "/api/platform/extensions/local-folder", new URLSearchParams());
+    assert.equal(addBpRes.statusCode, 200);
+    const addedBp = JSON.parse(addBpRes.bodyText());
+    assert.equal(addedBp.kind, "board-package");
+    assert.equal(addedBp.version, "2.0");
+    assert.ok(await stat(path.join(boardStorageDir, "dungeon-local.json")));
+
+    // Commit v2.1 on local `main` -> checkForUpdates detects update for `main`, skips `feat/beta`!
+    await writeBpManifest("2.1");
+    git(extBpSrc, ["add", "."]);
+    git(extBpSrc, ["commit", "-m", "board package v2.1"]);
+    const updCheck = await installer.checkForUpdates({ force: true });
+    assert.equal(updCheck.updatesAvailable, 1);
+    const bpUpdEntry = updCheck.available.find(e => e.id === "dungeon-local");
+    assert.equal(bpUpdEntry.update, true);
+    assert.equal(bpUpdEntry.installedVersion, "2.0");
+    assert.equal(bpUpdEntry.version, "2.1");
+    // Hot-update local board package with NO restart!
+    const bpUpdated = await installer.install("dungeon-local");
+    assert.equal(bpUpdated.updated, true);
+    assert.equal(bpUpdated.restartRequired, false);
+    assert.equal(bpUpdated.version, "2.1");
+
+    // Remove external SDK add-on -> unregisters & removes TT-Beamer copy, ORIGINAL GIT REPO UNTOUCHED!
+    const rmSdk = await installer.forgetCustom("dice-local");
+    assert.equal(rmSdk.removed, true);
+    assert.equal(rmSdk.localFolderPreserved, true);
+    assert.equal(host.has("dice-local"), false);
+    assert.ok(await stat(path.join(extSdkSrc, ".git")), "Original external SDK Git repo must NEVER be deleted");
+
+    // Remove external Board Package add-on -> removes imported board, ORIGINAL GIT REPO UNTOUCHED!
+    const rmBp = await installer.forgetCustom("dungeon-local");
+    assert.equal(rmBp.removed, true);
+    assert.equal(rmBp.localFolderPreserved, true);
+    await assert.rejects(() => stat(path.join(boardStorageDir, "dungeon-local.json")));
+    assert.ok(await stat(path.join(extBpSrc, ".git")), "Original external Board Package Git repo must NEVER be deleted");
+
+    // Remove in-place Git developer folder inside extensions/in-place-dev/ -> unregisters + disables auto-load, FOLDER UNTOUCHED!
+    const rmInPlace = await installer.forgetCustom("in-place-dev");
+    assert.equal(rmInPlace.removed, true);
+    assert.equal(rmInPlace.localFolderPreserved, true);
+    assert.equal(host.has("in-place-dev"), false);
+    assert.ok(await stat(path.join(inPlaceDir, ".git")), "In-place Git developer folder inside extensions/ must NEVER be deleted");
+    assert.ok(readDisabledDeveloperAddonIds(localCatalogPath).includes("in-place-dev"));
+
+    // Simulated restart: fresh host skips disabled in-place folder!
+    const hostAfterRestart = createPlatformExtensionHost({
+      platformService: { getSnapshot: () => null },
+      extensionsDir,
+      isExtensionDisabled: (id) => readDisabledDeveloperAddonIds(localCatalogPath).includes(String(id || "").toLowerCase()),
+    });
+    await hostAfterRestart.discoverDirectory();
+    assert.equal(hostAfterRestart.has("in-place-dev"), false, "Removed in-place folder must stay disabled across restarts");
+
+    // Re-adding that same in-place Git folder via addLocalFolder re-enables and loads it immediately!
+    const reAdded = await installer.addLocalFolder({ folderPath: inPlaceDir, branch: "main" });
+    assert.equal(reAdded.installed, true);
+    assert.equal(host.has("in-place-dev"), true);
+    assert.equal(readDisabledDeveloperAddonIds(localCatalogPath).includes("in-place-dev"), false);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

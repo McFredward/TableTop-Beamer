@@ -35,12 +35,14 @@ import {
   EXTENSION_CATALOG,
   loadExtensionCatalog,
   parseGithubAddonSource,
+  readDisabledDeveloperAddonIds,
   readLocalCatalogEntries,
   writeLocalCatalogEntries,
 } from "./extension-catalog.mjs";
 
 export const INSTALLED_COMMIT_FILE = ".installed-commit";
 export const INSTALLED_VERSION_FILE = ".installed-version";
+export const LOCAL_SOURCE_FILE = ".local-source.json";
 export const MODELS_STATE_FILE = ".ttb-models-state.json";
 const MAX_ARCHIVE_BYTES = 500 * 1024 * 1024;
 const MAX_MODEL_BYTES = 4 * 1024 * 1024 * 1024;
@@ -77,6 +79,188 @@ async function readInstalledVersion(extDir) {
   } catch {
     return null;
   }
+}
+
+async function readLocalSourceState(extDir) {
+  try {
+    const raw = await readFile(path.join(extDir, LOCAL_SOURCE_FILE), "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.sourcePath === "string" && parsed.sourcePath.trim()) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const SAFE_LOCAL_BRANCH_RE = /^[A-Za-z0-9._/@-]+$/;
+
+async function inspectLocalGitRepo(folderPath) {
+  const rawPath = typeof folderPath === "string" ? folderPath.trim().replace(/^["']|["']$/g, "") : "";
+  if (!rawPath) {
+    throw Object.assign(new Error("Select or enter a local Git repository folder path."), { statusCode: 400 });
+  }
+  const absFolder = path.resolve(rawPath);
+  const folderStat = await pathStat(absFolder);
+  if (!folderStat?.isDirectory()) {
+    throw Object.assign(new Error(`Folder not found: ${absFolder}`), { statusCode: 404 });
+  }
+
+  // Verify this folder itself is a Git repository (has .git directory/file and valid work tree)
+  const dotGitStat = await lstat(path.join(absFolder, ".git")).catch(() => null);
+  if (!dotGitStat) {
+    throw Object.assign(
+      new Error(`Folder '${absFolder}' is not a Git repository (.git not found).`),
+      { statusCode: 422 },
+    );
+  }
+  try {
+    const { stdout: inside } = await runGit(absFolder, ["rev-parse", "--is-inside-work-tree"], 15_000);
+    if (inside.trim() !== "true") {
+      throw new Error("not a work tree");
+    }
+  } catch {
+    throw Object.assign(
+      new Error(`Folder '${absFolder}' is not a valid Git repository.`),
+      { statusCode: 422 },
+    );
+  }
+
+  const { stdout: branchOut } = await runGit(absFolder, ["for-each-ref", "--format=%(refname:short)", "refs/heads"], 15_000);
+  const branches = branchOut
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(b => b && !b.startsWith("-") && !b.includes("..") && SAFE_LOCAL_BRANCH_RE.test(b));
+  if (!branches.length) {
+    throw Object.assign(
+      new Error(`Git repository '${absFolder}' has no local branches / commits yet.`),
+      { statusCode: 422 },
+    );
+  }
+
+  let currentBranch = "";
+  try {
+    const { stdout: curOut } = await runGit(absFolder, ["symbolic-ref", "--short", "HEAD"], 10_000);
+    currentBranch = curOut.trim();
+  } catch {
+    // Detached HEAD
+  }
+  const defaultBranch = branches.includes(DEFAULT_TRACKED_BRANCH)
+    ? DEFAULT_TRACKED_BRANCH
+    : (branches.includes(currentBranch) ? currentBranch : branches[0]);
+
+  return {
+    ok: true,
+    isGitRepo: true,
+    path: absFolder,
+    branches,
+    currentBranch: currentBranch || defaultBranch,
+    defaultBranch,
+  };
+}
+
+async function resolveLocalGitBranchCommit(repoDir, branch) {
+  const cleanBranch = String(branch || "").trim();
+  if (!cleanBranch || cleanBranch.startsWith("-") || cleanBranch.includes("..") || !SAFE_LOCAL_BRANCH_RE.test(cleanBranch)) {
+    throw Object.assign(new Error("Invalid Git branch name."), { statusCode: 400 });
+  }
+  try {
+    const { stdout } = await runGit(repoDir, ["rev-parse", "--verify", `refs/heads/${cleanBranch}^{commit}`], 15_000);
+    const sha = stdout.trim().toLowerCase();
+    if (COMMIT_SHA_RE.test(sha)) return sha;
+  } catch {
+    // Branch not found
+  }
+  throw Object.assign(new Error(`Branch '${cleanBranch}' does not exist in '${repoDir}'.`), { statusCode: 404 });
+}
+
+async function archiveLocalGitCommit(repoDir, commit, destTar) {
+  await runGit(repoDir, ["archive", "--format=tar.gz", "--prefix=addon/", commit, "-o", destTar], GIT_TIMEOUT_MS);
+}
+
+async function readLocalGitFileAtCommit(repoDir, commit, relFile) {
+  try {
+    const { stdout } = await runGit(repoDir, ["show", `${commit}:${relFile}`], 15_000);
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+export async function pickLocalFolderDialog() {
+  const runPicker = (cmd, args, { timeoutMs = 180_000 } = {}) => new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { windowsHide: false, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try { child.kill("SIGTERM"); } catch {}
+      reject(new Error("Folder selection timed out."));
+    }, timeoutMs);
+    child.stdout.on("data", chunk => { stdout += chunk.toString("utf8"); });
+    child.stderr.on("data", chunk => { stderr += chunk.toString("utf8"); });
+    child.on("error", err => { clearTimeout(timer); reject(err); });
+    child.on("close", code => {
+      clearTimeout(timer);
+      resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+  });
+
+  if (process.platform === "win32") {
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$owner = New-Object System.Windows.Forms.Form",
+      "$owner.TopMost = $true",
+      "$owner.StartPosition = 'CenterScreen'",
+      "$owner.Width = 0; $owner.Height = 0",
+      "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog",
+      "$dlg.Description = 'Select TableTop Beamer Add-on folder'",
+      "$dlg.ShowNewFolderButton = $false",
+      "$dlg.AutoUpgradeEnabled = $true",
+      "$res = $dlg.ShowDialog($owner)",
+      "$owner.Dispose()",
+      "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }",
+    ].join("\n");
+    const encoded = Buffer.from(ps, "utf16le").toString("base64");
+    try {
+      const { code, stdout } = await runPicker("powershell.exe", ["-NoProfile", "-STA", "-EncodedCommand", encoded]);
+      if (code === 0 && stdout) return { ok: true, supported: true, cancelled: false, path: stdout };
+      return { ok: true, supported: true, cancelled: true, path: "" };
+    } catch {
+      return { ok: true, supported: false, cancelled: false, path: "" };
+    }
+  }
+
+  if (process.platform === "darwin") {
+    try {
+      const { code, stdout } = await runPicker("osascript", [
+        "-e",
+        'POSIX path of (choose folder with prompt "Select TableTop Beamer Add-on folder")',
+      ]);
+      if (code === 0 && stdout) return { ok: true, supported: true, cancelled: false, path: stdout.replace(/\/+$/, "") || "/" };
+      return { ok: true, supported: true, cancelled: true, path: "" };
+    } catch {
+      return { ok: true, supported: false, cancelled: false, path: "" };
+    }
+  }
+
+  // Linux: try zenity, then kdialog when a graphical session is available
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return { ok: true, supported: false, cancelled: false, path: "" };
+  }
+  for (const [cmd, args] of [
+    ["zenity", ["--file-selection", "--directory", "--title=Select TableTop Beamer Add-on folder"]],
+    ["kdialog", ["--getexistingdirectory", process.env.HOME || "/"]],
+  ]) {
+    try {
+      const { code, stdout } = await runPicker(cmd, args);
+      if (code === 0 && stdout) return { ok: true, supported: true, cancelled: false, path: stdout };
+      if (code === 1) return { ok: true, supported: true, cancelled: true, path: "" };
+    } catch {
+      // Try next picker
+    }
+  }
+  return { ok: true, supported: false, cancelled: false, path: "" };
 }
 
 async function readBoardPackageState(extDir) {
@@ -526,6 +710,15 @@ async function resolveGithubCommit({ source, fetcher, cwd, apiTimeoutMs = 20_000
 }
 
 async function fetchEntryTarball(entry, workDir, destTar, fetcher, { onProgress = null } = {}) {
+  if (entry.localOverride && entry.localPath && !entry.repository) {
+    const sha = entry.commit || await resolveLocalGitBranchCommit(entry.localPath, entry.ref || DEFAULT_TRACKED_BRANCH);
+    await archiveLocalGitCommit(entry.localPath, sha, destTar);
+    const st = await pathStat(destTar);
+    if (st?.isFile()) {
+      onProgress?.({ bytesDownloaded: st.size, bytesTotal: st.size, percent: 100 });
+    }
+    return;
+  }
   if (entry.localOverride && entry.archiveUrl) {
     if (entry.archiveUrl.startsWith("file://")) {
       const localSrc = fileURLToPath(entry.archiveUrl);
@@ -601,6 +794,46 @@ export function createExtensionInstaller({
       return null;
     }
     const branch = explicitRef && allowNonMainRef ? explicitRef : DEFAULT_TRACKED_BRANCH;
+
+    // Local Git repository folder (no remote GitHub repository): probe locally via git!
+    if (entry.localOverride && entry.localPath && !entry.repository) {
+      const sha = await resolveLocalGitBranchCommit(entry.localPath, branch);
+      let probedMeta = null;
+      const idxText = await readLocalGitFileAtCommit(entry.localPath, sha, "index.mjs");
+      if (idxText) {
+        const fields = extractStaticManifestFields(idxText);
+        probedMeta = { kind: "sdk", ...fields };
+      } else {
+        const pkgText = await readLocalGitFileAtCommit(entry.localPath, sha, "package.json");
+        if (pkgText) {
+          try {
+            const parsed = JSON.parse(pkgText.replace(/^\uFEFF/, ""));
+            if (parsed?.schema === BOARD_PACKAGE_SCHEMA && parsed?.board && typeof parsed.board === "object") {
+              probedMeta = {
+                kind: "board-package",
+                name: String(parsed.board.metadata?.name || parsed.board.boardId || "").trim(),
+                version: normalizeAddonVersion(parsed.version ?? parsed.board.metadata?.version ?? ""),
+                description: String(parsed.description || parsed.board.metadata?.description || parsed.board.metadata?.subtitle || "").trim().slice(0, 280),
+              };
+            }
+          } catch {}
+        }
+      }
+      const version = normalizeAddonVersion(probedMeta?.version) || normalizeAddonVersion(entry.version) || "";
+      const state = {
+        commit: sha,
+        version,
+        kind: probedMeta?.kind || entry.kind || "",
+        name: probedMeta?.name || entry.name || "",
+        description: probedMeta?.description || entry.description || "",
+        cloneUrl: null,
+        branch,
+        checkedAt: Date.now(),
+      };
+      liveMainState.set(entry.id, state);
+      return state;
+    }
+
     const source = parseGithubAddonSource(
       (entry.localOverride && entry.cloneUrl) || entry.homepage || entry.repository,
       branch,
@@ -687,6 +920,11 @@ export function createExtensionInstaller({
     const localById = new Map(localRows.map(r => [r.id, r]));
 
     await Promise.all(entries.map(async (entry) => {
+      // Must have either a GitHub repository or a local Git folder path.
+      if (!entry.repository && !entry.localPath) {
+        results.push({ id: entry.id, skipped: true, reason: "No repository" });
+        return;
+      }
       // Non-`main` branches are strictly ignored for automatic update detection.
       const explicitRef = entry.localOverride && typeof entry.ref === "string" ? entry.ref.trim() : "";
       if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH) {
@@ -753,6 +991,7 @@ export function createExtensionInstaller({
     if (!entries.length) return false;
     const now = Date.now();
     const hasStale = entries.some((entry) => {
+      if (!entry.repository && !entry.localPath) return false;
       const explicitRef = entry.localOverride && typeof entry.ref === "string" ? entry.ref.trim() : "";
       if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH) return false;
       if (entry.localOverride && entry.archiveUrl?.startsWith("file://")) return false;
@@ -1017,6 +1256,7 @@ export function createExtensionInstaller({
       const dirStat = await pathStat(extDir);
       const indexStat = dirStat?.isDirectory() ? await pathStat(path.join(extDir, "index.mjs")) : null;
       const installedCommit = dirStat?.isDirectory() ? await readInstalledCommit(extDir) : null;
+      const localSourceState = dirStat?.isDirectory() ? await readLocalSourceState(extDir) : null;
       const boardPackageState = dirStat?.isDirectory() ? await readBoardPackageState(extDir) : null;
       const liveExt = extensionHost?.list?.().find(ext => ext.id === entry.id) || null;
       let installedVersion = dirStat?.isDirectory()
@@ -1028,7 +1268,7 @@ export function createExtensionInstaller({
           installedVersion = extractStaticManifestFields(idxSrc).version || null;
         } catch {}
       }
-      const developerFolder = Boolean(dirStat?.isDirectory() && !installedCommit);
+      const developerFolder = Boolean(dirStat?.isDirectory() && !installedCommit && !localSourceState?.copiedFromLocal);
       const kind = boardPackageState
         ? "board-package"
         : (indexStat?.isFile() ? "sdk" : (entry.kind || "sdk"));
@@ -1038,9 +1278,9 @@ export function createExtensionInstaller({
         const boardPresent = typeof boardPackageAdapter?.hasInstalledBoard === "function"
           ? await boardPackageAdapter.hasInstalledBoard(boardPackageState.boardId)
           : true;
-        installed = Boolean(installedCommit && boardPresent);
+        installed = Boolean((installedCommit || localSourceState) && boardPresent);
       } else {
-        installed = Boolean(indexStat?.isFile() && (extensionHost?.has?.(entry.id) || installedCommit || developerFolder));
+        installed = Boolean(indexStat?.isFile() && (extensionHost?.has?.(entry.id) || installedCommit || localSourceState || developerFolder));
       }
 
       const declaredModels = kind === "sdk" && Array.isArray(liveExt?.models) ? liveExt.models : [];
@@ -1049,18 +1289,24 @@ export function createExtensionInstaller({
         : [];
       const missingRequiredModels = models.filter(m => m.required && !m.installed).length;
 
-      const managed = Boolean(installedCommit);
+      const managed = Boolean(installedCommit || localSourceState?.copiedFromLocal);
       const live = liveMainState.get(entry.id) || null;
       const effectiveCommit = live?.commit || entry.commit || "";
       const version = normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || installedVersion || "";
-      const update = isUpdateAvailable({
-        installed,
-        managed,
-        installedVersion,
-        targetVersion: normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || "",
-        installedCommit,
-        targetCommit: effectiveCommit,
-      });
+      const tracksMain = Boolean(
+        (entry.repository || entry.localPath)
+        && (!entry.ref || entry.ref === DEFAULT_TRACKED_BRANCH),
+      );
+      const update = tracksMain
+        ? isUpdateAvailable({
+          installed,
+          managed,
+          installedVersion,
+          targetVersion: normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || "",
+          installedCommit,
+          targetCommit: effectiveCommit,
+        })
+        : false;
       const progress = installProgressById.get(entry.id) || null;
       results.push({
         id: entry.id,
@@ -1072,8 +1318,9 @@ export function createExtensionInstaller({
         description: live?.description || entry.description,
         author: entry.author,
         repository: entry.repository,
+        localPath: entry.localPath || localSourceState?.sourcePath || "",
         commit: effectiveCommit,
-        ref: entry.ref || DEFAULT_TRACKED_BRANCH,
+        ref: entry.ref || ((entry.repository || entry.localPath) ? DEFAULT_TRACKED_BRANCH : ""),
         homepage: entry.homepage,
         boardId: boardPackageState?.boardId || null,
         boardName: boardPackageState?.boardName || entry.name,
@@ -1236,6 +1483,17 @@ export function createExtensionInstaller({
         await mkdir(stateDir, { recursive: true });
         await writeFile(path.join(stateDir, INSTALLED_COMMIT_FILE), `${entry.commit}\n`, "utf8");
         await writeFile(path.join(stateDir, INSTALLED_VERSION_FILE), `${pkgState.version}\n`, "utf8");
+        if (entry.localPath) {
+          await writeFile(path.join(stateDir, LOCAL_SOURCE_FILE), `${JSON.stringify({
+            sourcePath: entry.localPath,
+            branch: entry.ref || DEFAULT_TRACKED_BRANCH,
+            commit: entry.commit,
+            copiedFromLocal: true,
+            kind: "board-package",
+            version: pkgState.version,
+            installedAt: new Date().toISOString(),
+          }, null, 2)}\n`, "utf8");
+        }
         await writeFile(path.join(stateDir, BOARD_PACKAGE_STATE_FILE), `${JSON.stringify(pkgState, null, 2)}\n`, "utf8");
 
         if (!wasInstalled) {
@@ -1300,6 +1558,17 @@ export function createExtensionInstaller({
 
       await writeFile(path.join(extractDir, INSTALLED_COMMIT_FILE), `${entry.commit}\n`, "utf8");
       await writeFile(path.join(extractDir, INSTALLED_VERSION_FILE), `${sdkVersion}\n`, "utf8");
+      if (entry.localPath) {
+        await writeFile(path.join(extractDir, LOCAL_SOURCE_FILE), `${JSON.stringify({
+          sourcePath: entry.localPath,
+          branch: entry.ref || DEFAULT_TRACKED_BRANCH,
+          commit: entry.commit,
+          copiedFromLocal: true,
+          kind: "sdk",
+          version: sdkVersion,
+          installedAt: new Date().toISOString(),
+        }, null, 2)}\n`, "utf8");
+      }
 
       if (!wasInstalled) {
         emit({
@@ -1465,7 +1734,8 @@ export function createExtensionInstaller({
       throw Object.assign(new Error(`Add-on '${id}' is not installed.`), { statusCode: 404 });
     }
     const installedCommit = await readInstalledCommit(destDir);
-    if (!installedCommit) {
+    const localSourceState = await readLocalSourceState(destDir);
+    if (!installedCommit && !localSourceState?.copiedFromLocal) {
       throw Object.assign(
         new Error(`Folder extensions/${id} belongs to a local developer (no ${INSTALLED_COMMIT_FILE}); remove it manually.`),
         { statusCode: 409 },
@@ -1483,6 +1753,7 @@ export function createExtensionInstaller({
           kind: "board-package",
           boardId: boardPkgState.boardId,
           removed: true,
+          localFolderPreserved: Boolean(localSourceState?.sourcePath),
           dataPreserved: false,
           ...(cleanup ? { cleanup } : {}),
         };
@@ -1490,9 +1761,186 @@ export function createExtensionInstaller({
       await extensionHost?.unregister?.(id);
       await rm(destDir, { recursive: true, force: true });
       restartNeeded.delete(id);
-      return { id, kind: "sdk", removed: true, dataPreserved: true };
+      return {
+        id,
+        kind: "sdk",
+        removed: true,
+        localFolderPreserved: Boolean(localSourceState?.sourcePath),
+        dataPreserved: true,
+      };
     } finally {
       inFlightRemove.delete(id);
+    }
+  }
+
+  async function addLocalFolder({ folderPath, branch = "" } = {}) {
+    await extensionHost?.ensureDiscovered?.();
+    const repoInfo = await inspectLocalGitRepo(folderPath);
+    const absFolder = repoInfo.path;
+    const chosenBranch = (typeof branch === "string" && branch.trim())
+      ? branch.trim()
+      : repoInfo.defaultBranch;
+    const commit = await resolveLocalGitBranchCommit(absFolder, chosenBranch);
+
+    await mkdir(extensionsDir, { recursive: true });
+    const probeRunId = randomUUID().slice(0, 8);
+    const probeWorkDir = path.join(extensionsDir, `.probe-local-${probeRunId}`);
+    const probeTarPath = path.join(probeWorkDir, "addon.tar.gz");
+    const probeExtractDir = path.join(probeWorkDir, "unpacked");
+    await mkdir(probeExtractDir, { recursive: true });
+
+    let detectedKind = "sdk";
+    let addonId = "";
+    let addonName = "";
+    let addonVersion = "";
+    let addonDesc = "";
+
+    try {
+      await archiveLocalGitCommit(absFolder, commit, probeTarPath);
+      await extract({
+        file: probeTarPath,
+        cwd: probeExtractDir,
+        strip: 1,
+        strict: true,
+        preserveOwner: false,
+        filter: (_entryPath, tarEntry) => tarEntry?.type === "File" || tarEntry?.type === "Directory",
+      });
+      const detected = await detectPackageKind(probeExtractDir);
+      if (!detected) {
+        throw Object.assign(
+          new Error(`Branch '${chosenBranch}' in '${absFolder}' is neither a Board Package add-on (missing package.json with schema '${BOARD_PACKAGE_SCHEMA}') nor an SDK add-on (missing index.mjs).`),
+          { statusCode: 422 },
+        );
+      }
+      detectedKind = detected.kind;
+      const folderSlug = path.basename(absFolder) || "local-addon";
+      if (detected.kind === "board-package") {
+        addonId = slugifyAddonId(detected.pkgInfo.boardId || folderSlug);
+        addonName = detected.pkgInfo.name || folderSlug;
+        addonVersion = detected.pkgInfo.version;
+        addonDesc = detected.pkgInfo.description || "Board package from local Git repository.";
+        if (!addonVersion) {
+          throw Object.assign(
+            new Error(`Board Package '${absFolder}' (${chosenBranch}) must declare a non-empty 'version' string in package.json (e.g. "1.0.0").`),
+            { statusCode: 422 },
+          );
+        }
+      } else {
+        const idxSrc = await readFile(detected.indexPath, "utf8");
+        const fields = extractStaticManifestFields(idxSrc);
+        addonId = SAFE_ID_RE.test(fields.id) ? fields.id : slugifyAddonId(folderSlug);
+        addonName = fields.name || folderSlug;
+        addonVersion = fields.version;
+        addonDesc = fields.description || "Add-on from local Git repository.";
+        if (!addonVersion) {
+          throw Object.assign(
+            new Error(`SDK Add-on '${absFolder}' (${chosenBranch}) must declare a non-empty 'version' string in index.mjs (e.g. version: "1.0.0").`),
+            { statusCode: 422 },
+          );
+        }
+      }
+    } finally {
+      await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    if (inFlightInstall.has(addonId) || inFlightRemove.has(addonId)) {
+      throw Object.assign(new Error(`Add-on '${addonId}' is currently busy.`), { statusCode: 409 });
+    }
+
+    const destDir = path.resolve(extensionsDir, addonId);
+    const isInPlaceFolder = path.resolve(absFolder) === destDir;
+    const prevDisabled = readDisabledDeveloperAddonIds(localCatalogPath).filter(v => v !== addonId);
+    const existingLocal = readLocalCatalogEntries(localCatalogPath).filter(item => item.id !== addonId);
+
+    const newEntry = {
+      id: addonId,
+      kind: detectedKind,
+      version: addonVersion,
+      label: detectedKind === "board-package" ? addonName : `${addonName} Addon`,
+      name: addonName,
+      description: addonDesc,
+      localPath: absFolder,
+      ref: chosenBranch,
+      commit,
+      localOverride: true,
+    };
+
+    customAddProgress = {
+      id: addonId,
+      stage: "loading",
+      label: `Installing ${addonName} (${chosenBranch})…`,
+      detail: absFolder,
+      percent: null,
+      updatedAt: Date.now(),
+    };
+
+    try {
+      // Special case: Git repo is ALREADY sitting directly inside extensions/<id>/ —
+      // load in place without overwriting or copying over itself, and never delete on Remove!
+      if (isInPlaceFolder && detectedKind === "sdk") {
+        const declaredModels = await loadDeclaredModelsFromDir(destDir, addonId, "");
+        let modelSummary = { downloaded: 0, cached: 0, total: 0, models: [] };
+        if (declaredModels.length > 0) {
+          modelSummary = await ensureModelsDownloaded({
+            addonId,
+            models: declaredModels,
+            fallbackRepository: "",
+            localOverride: true,
+            includeOptional: false,
+            progressTarget: "custom",
+          });
+        }
+        const loaded = await extensionHost.loadExtensionFromDir(destDir, {
+          expectedId: addonId,
+          bustCache: true,
+        });
+        const finalVersion = normalizeAddonVersion(loaded?.version) || addonVersion;
+        newEntry.version = finalVersion;
+        newEntry.name = loaded?.name || addonName;
+        newEntry.description = loaded?.description || addonDesc;
+        writeLocalCatalogEntries(localCatalogPath, [...existingLocal, newEntry], { disabledIds: prevDisabled });
+        restartNeeded.delete(addonId);
+        return {
+          entry: newEntry,
+          id: addonId,
+          kind: "sdk",
+          version: finalVersion,
+          commit,
+          branch: chosenBranch,
+          installed: true,
+          updated: false,
+          restartRequired: false,
+          localPath: absFolder,
+          models: modelSummary.models,
+          modelsDownloaded: modelSummary.downloaded,
+          modelsCached: modelSummary.cached,
+          extension: loaded,
+        };
+      }
+
+      // External local Git repository: register locally and install cleanly via `git archive`
+      // from the exact selected branch commit (zero mutation of user's working tree!).
+      writeLocalCatalogEntries(localCatalogPath, [...existingLocal, newEntry], { disabledIds: prevDisabled });
+      liveMainState.set(addonId, {
+        commit,
+        version: addonVersion,
+        kind: detectedKind,
+        name: addonName,
+        description: addonDesc,
+        cloneUrl: null,
+        branch: chosenBranch,
+        checkedAt: Date.now(),
+      });
+      const installResult = await install(addonId, { progressTarget: "custom" });
+      return {
+        entry: newEntry,
+        branch: chosenBranch,
+        localPath: absFolder,
+        ...installResult,
+      };
+    } finally {
+      customAddProgress = null;
+      setProgress(addonId, null);
     }
   }
 
@@ -1694,21 +2142,54 @@ export function createExtensionInstaller({
   }
 
   async function forgetCustom(rawId) {
+    await extensionHost?.ensureDiscovered?.();
     const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
     if (!SAFE_ID_RE.test(id)) {
       throw Object.assign(new Error("Invalid add-on id."), { statusCode: 400 });
     }
     const localEntries = readLocalCatalogEntries(localCatalogPath);
-    if (!localEntries.some(item => item.id === id)) {
-      throw Object.assign(new Error(`Add-on '${id}' is not in the local custom catalog.`), { statusCode: 404 });
-    }
+    const inLocalCatalog = localEntries.some(item => item.id === id);
     const extDir = path.join(extensionsDir, id);
-    const installedCommit = await readInstalledCommit(extDir);
-    if (installedCommit) {
-      await uninstall(id);
+    const dirStat = await pathStat(extDir);
+    const installedCommit = dirStat?.isDirectory() ? await readInstalledCommit(extDir) : null;
+    const localSourceState = dirStat?.isDirectory() ? await readLocalSourceState(extDir) : null;
+    const isLoadedDeveloperFolder = Boolean(dirStat?.isDirectory() && !installedCommit && !localSourceState?.copiedFromLocal);
+
+    if (!inLocalCatalog && !isLoadedDeveloperFolder && !extensionHost?.has?.(id)) {
+      throw Object.assign(new Error(`Add-on '${id}' is not installed locally.`), { statusCode: 404 });
     }
-    writeLocalCatalogEntries(localCatalogPath, localEntries.filter(item => item.id !== id));
-    return { id, forgotten: true, dataPreserved: true };
+
+    let nextDisabled = readDisabledDeveloperAddonIds(localCatalogPath);
+    let localFolderPreserved = false;
+
+    if (installedCommit || localSourceState?.copiedFromLocal) {
+      // GitHub-downloaded add-on OR TT-Beamer's internal copy of an external local folder:
+      // removes ONLY TT-Beamer's copy/imported board; original external local folder is NEVER touched!
+      await uninstall(id);
+      localFolderPreserved = Boolean(localSourceState?.sourcePath);
+    } else {
+      // In-place local folder inside extensions/<id>/: unregister from TT-Beamer and disable auto-load
+      // WITHOUT deleting the user's folder on disk!
+      await extensionHost?.unregister?.(id);
+      if (dirStat?.isDirectory() && !nextDisabled.includes(id)) {
+        nextDisabled = [...nextDisabled, id];
+      }
+      localFolderPreserved = true;
+      restartNeeded.delete(id);
+    }
+
+    writeLocalCatalogEntries(
+      localCatalogPath,
+      localEntries.filter(item => item.id !== id),
+      { disabledIds: nextDisabled },
+    );
+    return {
+      id,
+      forgotten: true,
+      removed: true,
+      localFolderPreserved,
+      dataPreserved: true,
+    };
   }
 
   return {
@@ -1721,6 +2202,9 @@ export function createExtensionInstaller({
     downloadModels,
     uninstall,
     addCustomFromGithub,
+    addLocalFolder,
+    inspectLocalGitRepo,
+    pickLocalFolderDialog,
     refreshCustom,
     forgetCustom,
   };

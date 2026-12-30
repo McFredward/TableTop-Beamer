@@ -133,6 +133,7 @@ export function createPlatformExtensionHost({
   getBoard,
   getCameraFrame = null,
   extensionsDir = null,
+  isExtensionDisabled = null,
   hostHelpers = {},
 }) {
   const extensions = new Map();
@@ -306,6 +307,7 @@ export function createPlatformExtensionHost({
       const loaded = [];
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        if (typeof isExtensionDisabled === "function" && isExtensionDisabled(entry.name)) continue;
         const dirPath = path.join(dir, entry.name);
         const indexPath = path.join(dirPath, "index.mjs");
         if (!existsSync(indexPath)) continue;

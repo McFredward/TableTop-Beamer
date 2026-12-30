@@ -165,6 +165,213 @@ function initSsrOutputHost() {
     }
   }
 
+  function setLocalDialogStatus(message, isError = false) {
+    if (!localDialogStatusEl) return;
+    const text = String(message || "").trim();
+    localDialogStatusEl.textContent = text;
+    localDialogStatusEl.hidden = !text;
+    localDialogStatusEl.classList.toggle("is-error", Boolean(isError && text));
+  }
+
+  function resetLocalBranches(placeholderText = "Select a Git folder first…") {
+    state.localGitBranches = [];
+    state.localGitValidPath = "";
+    if (!localBranchSelect) return;
+    localBranchSelect.replaceChildren();
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = placeholderText;
+    localBranchSelect.append(opt);
+    localBranchSelect.value = "";
+  }
+
+  let localGitProbeSeq = 0;
+  let localPathDebounceTimer = null;
+
+  async function inspectLocalGitFolder(rawPath) {
+    const folderPath = String(rawPath || "").trim();
+    if (!folderPath) {
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      renderAddonsList();
+      return;
+    }
+    const seq = ++localGitProbeSeq;
+    state.inspectingLocalGit = true;
+    resetLocalBranches("Reading Git branches…");
+    setLocalDialogStatus("");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/local-git-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (seq !== localGitProbeSeq) return;
+      if (!response.ok || data?.ok === false || !Array.isArray(data?.branches) || data.branches.length === 0) {
+        throw new Error(data?.error || "Folder is not a valid Git repository.");
+      }
+      state.localGitBranches = data.branches;
+      state.localGitValidPath = data.path || folderPath;
+      if (localBranchSelect) {
+        localBranchSelect.replaceChildren();
+        for (const b of data.branches) {
+          const opt = document.createElement("option");
+          opt.value = b;
+          opt.textContent = b === data.currentBranch ? `${b} (checked out)` : b;
+          localBranchSelect.append(opt);
+        }
+        localBranchSelect.value = data.defaultBranch || data.branches[0];
+      }
+      setLocalDialogStatus("");
+    } catch (err) {
+      if (seq !== localGitProbeSeq) return;
+      resetLocalBranches("Not a Git repository");
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      if (seq === localGitProbeSeq) {
+        state.inspectingLocalGit = false;
+        renderAddonsList();
+      }
+    }
+  }
+
+  function closeLocalDialog() {
+    if (!localDialog || state.addingLocal || state.browsingLocal) return;
+    setLocalDialogStatus("");
+    if (localDialog.open) localDialog.close();
+  }
+
+  openLocalBtn?.addEventListener("click", () => {
+    if (!localDialog || !state.localClient || state.addingLocal) return;
+    setLocalDialogStatus("");
+    if (!localPathInput?.value?.trim()) {
+      resetLocalBranches();
+    } else if (localPathInput.value.trim() !== state.localGitValidPath) {
+      void inspectLocalGitFolder(localPathInput.value);
+    }
+    if (!localDialog.open) localDialog.showModal();
+    renderAddonsList();
+    localPathInput?.focus();
+  });
+
+  localPathInput?.addEventListener("input", () => {
+    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
+    const val = (localPathInput.value || "").trim();
+    if (!val) {
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      renderAddonsList();
+      return;
+    }
+    localPathDebounceTimer = setTimeout(() => {
+      void inspectLocalGitFolder(localPathInput.value);
+    }, 350);
+  });
+  localPathInput?.addEventListener("change", () => {
+    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
+    void inspectLocalGitFolder(localPathInput.value);
+  });
+
+  localCancelBtn?.addEventListener("click", closeLocalDialog);
+  localDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeLocalDialog();
+  });
+  localDialog?.addEventListener("click", (event) => {
+    if (event.target === localDialog) closeLocalDialog();
+  });
+
+  localBrowseBtn?.addEventListener("click", async () => {
+    if (state.browsingLocal || state.addingLocal || !state.localClient) return;
+    state.browsingLocal = true;
+    setLocalDialogStatus("");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/browse-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || "Could not open folder picker.");
+      }
+      if (data.path && localPathInput) {
+        localPathInput.value = data.path;
+        state.browsingLocal = false;
+        await inspectLocalGitFolder(data.path);
+        localBranchSelect?.focus();
+        return;
+      } else if (data.supported === false) {
+        setLocalDialogStatus("Native folder picker unavailable on this display; paste the Git folder path directly above.");
+      }
+    } catch (err) {
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.browsingLocal = false;
+      renderAddonsList();
+    }
+  });
+
+  localFormEl?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.addingLocal || !state.localClient) return;
+    const folderPath = (localPathInput?.value || "").trim();
+    const branch = (localBranchSelect?.value || "").trim();
+    if (!folderPath || !branch) return;
+    state.addingLocal = true;
+    state.activeProgress = {
+      id: "__local__",
+      stage: "loading",
+      label: `Installing from local Git folder (${branch})…`,
+      detail: folderPath,
+      percent: null,
+    };
+    setLocalDialogStatus("");
+    renderCustomDialogProgress();
+    renderAddonsList();
+    syncProgressPolling();
+    try {
+      const response = await fetch("/api/platform/extensions/local-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath, branch }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Local add-on install failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
+      if (localPathInput) localPathInput.value = "";
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      if (localDialog?.open) localDialog.close();
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog();
+      const name = data?.entry?.name || data?.id || "Add-on";
+      if (data.restartRequired && state.canRestart) {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } else if (data.restartRequired) {
+        setStatus(`${name} updated from local Git folder. Restart TableTop Beamer to apply.`);
+      } else {
+        setStatus(`${name} added from local Git folder (${branch}) — now selectable under Boards.`);
+      }
+    } catch (err) {
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.addingLocal = false;
+      state.activeProgress = null;
+      renderCustomDialogProgress();
+      renderAddonsList();
+      syncProgressPolling();
+    }
+  });
+
   window.addEventListener("ttb:board-changed", (event) => {
     const nextId = event?.detail?.boardId || "";
     if (nextId && nextId !== activeBoardId) {
@@ -186,6 +393,7 @@ function initDashboardExtensionsHost() {
   const remoteNoticeEl = document.getElementById("addons-remote-notice");
   const checkUpdatesBtn = document.getElementById("addon-check-updates-btn");
   const openCustomBtn = document.getElementById("addon-open-custom-btn");
+  const openLocalBtn = document.getElementById("addon-open-local-btn");
   const customDialog = document.getElementById("addon-custom-dialog");
   const customFormEl = document.getElementById("addon-custom-form");
   const customUrlInput = document.getElementById("addon-custom-url");
@@ -197,6 +405,18 @@ function initDashboardExtensionsHost() {
   const customDialogStatusEl = document.getElementById("addon-custom-dialog-status");
   const customCancelBtn = document.getElementById("addon-custom-cancel");
   const customSubmitBtn = document.getElementById("addon-custom-submit");
+  const localDialog = document.getElementById("addon-local-dialog");
+  const localFormEl = document.getElementById("addon-local-form");
+  const localPathInput = document.getElementById("addon-local-path");
+  const localBranchSelect = document.getElementById("addon-local-branch");
+  const localBrowseBtn = document.getElementById("addon-local-browse");
+  const localProgressWrap = document.getElementById("addon-local-progress-wrap");
+  const localProgressLabelEl = document.getElementById("addon-local-progress-label");
+  const localProgressDetailEl = document.getElementById("addon-local-progress-detail");
+  const localProgressBarEl = document.getElementById("addon-local-progress");
+  const localDialogStatusEl = document.getElementById("addon-local-dialog-status");
+  const localCancelBtn = document.getElementById("addon-local-cancel");
+  const localSubmitBtn = document.getElementById("addon-local-submit");
   const addonsTabBtn = document.getElementById("settings-subtab-addons");
   const settingsBtn = document.getElementById("open-settings-view");
   const dashboardBtn = document.getElementById("open-dashboard-view");
@@ -226,6 +446,11 @@ function initDashboardExtensionsHost() {
     updatePopupBusy: false,
     updatePopupTargetId: null,
     addingCustom: false,
+    addingLocal: false,
+    browsingLocal: false,
+    inspectingLocalGit: false,
+    localGitBranches: [],
+    localGitValidPath: "",
     checkingUpdates: false,
     restarting: false,
   };
@@ -239,24 +464,32 @@ function initDashboardExtensionsHost() {
   }
 
   function renderCustomDialogProgress() {
-    if (!customProgressWrap) return;
-    if (!state.addingCustom) {
-      customProgressWrap.hidden = true;
-      return;
-    }
-    const prog = state.activeProgress;
-    customProgressWrap.hidden = false;
-    if (customProgressLabelEl) {
-      customProgressLabelEl.textContent = prog?.label || "Resolving and installing…";
-    }
-    if (customProgressDetailEl) {
-      customProgressDetailEl.textContent = formatProgressDetail(prog);
-    }
-    if (customProgressBarEl) {
-      if (Number.isFinite(prog?.percent)) {
-        customProgressBarEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+    if (customProgressWrap) {
+      if (!state.addingCustom) {
+        customProgressWrap.hidden = true;
       } else {
-        customProgressBarEl.removeAttribute("value");
+        const prog = state.activeProgress;
+        customProgressWrap.hidden = false;
+        if (customProgressLabelEl) customProgressLabelEl.textContent = prog?.label || "Resolving and installing…";
+        if (customProgressDetailEl) customProgressDetailEl.textContent = formatProgressDetail(prog);
+        if (customProgressBarEl) {
+          if (Number.isFinite(prog?.percent)) customProgressBarEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+          else customProgressBarEl.removeAttribute("value");
+        }
+      }
+    }
+    if (localProgressWrap) {
+      if (!state.addingLocal) {
+        localProgressWrap.hidden = true;
+      } else {
+        const prog = state.activeProgress;
+        localProgressWrap.hidden = false;
+        if (localProgressLabelEl) localProgressLabelEl.textContent = prog?.label || "Installing from local folder…";
+        if (localProgressDetailEl) localProgressDetailEl.textContent = formatProgressDetail(prog);
+        if (localProgressBarEl) {
+          if (Number.isFinite(prog?.percent)) localProgressBarEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+          else localProgressBarEl.removeAttribute("value");
+        }
       }
     }
   }
@@ -283,6 +516,7 @@ function initDashboardExtensionsHost() {
   function syncProgressPolling() {
     const needsPoll = Boolean(
       state.addingCustom
+      || state.addingLocal
       || state.updatePopupBusy
       || state.busyIds.size > 0
       || state.available.some(e => Boolean(e?.installing || e?.downloadingModels || e?.progress)),
@@ -923,6 +1157,7 @@ function initDashboardExtensionsHost() {
         description: entry.description || live?.description || "",
         author: entry.author || "",
         repository: entry.repository || "",
+        localPath: entry.localPath || "",
         homepage: entry.homepage || "",
         commit: entry.commit || "",
         ref: entry.ref || "",
@@ -960,6 +1195,7 @@ function initDashboardExtensionsHost() {
         description: ext.description || "",
         author: "",
         repository: "",
+        localPath: "",
         homepage: "",
         commit: "",
         installedCommit: "",
@@ -986,14 +1222,19 @@ function initDashboardExtensionsHost() {
     if (remoteNoticeEl) {
       remoteNoticeEl.hidden = state.localClient;
     }
+    const hasTrackableAddon = state.available.some(e => Boolean(e?.repository || e?.localPath));
     if (checkUpdatesBtn) {
-      checkUpdatesBtn.hidden = state.available.length === 0;
-      checkUpdatesBtn.disabled = state.checkingUpdates || state.addingCustom || state.restarting;
+      checkUpdatesBtn.hidden = !hasTrackableAddon;
+      checkUpdatesBtn.disabled = state.checkingUpdates || state.addingCustom || state.addingLocal || state.restarting;
       checkUpdatesBtn.textContent = state.checkingUpdates ? "Checking…" : "Check updates";
     }
     if (openCustomBtn) {
       openCustomBtn.hidden = !state.localClient;
-      openCustomBtn.disabled = state.addingCustom || state.restarting;
+      openCustomBtn.disabled = state.addingCustom || state.addingLocal || state.restarting;
+    }
+    if (openLocalBtn) {
+      openLocalBtn.hidden = !state.localClient;
+      openLocalBtn.disabled = state.addingCustom || state.addingLocal || state.restarting;
     }
     if (customUrlInput) customUrlInput.disabled = state.addingCustom;
     if (customRefInput) customRefInput.disabled = state.addingCustom;
@@ -1001,6 +1242,20 @@ function initDashboardExtensionsHost() {
     if (customSubmitBtn) {
       customSubmitBtn.disabled = state.addingCustom || state.restarting;
       customSubmitBtn.textContent = state.addingCustom ? "Adding & installing…" : "Add & install";
+    }
+    if (localPathInput) localPathInput.disabled = state.addingLocal || state.browsingLocal;
+    if (localBranchSelect) {
+      localBranchSelect.disabled = state.addingLocal || state.browsingLocal || state.inspectingLocalGit || state.localGitBranches.length === 0;
+    }
+    if (localBrowseBtn) {
+      localBrowseBtn.disabled = state.addingLocal || state.browsingLocal;
+      localBrowseBtn.textContent = state.browsingLocal ? "Opening…" : "Browse…";
+    }
+    if (localCancelBtn) localCancelBtn.disabled = state.addingLocal;
+    if (localSubmitBtn) {
+      const hasValidBranch = state.localGitBranches.length > 0 && Boolean(localBranchSelect?.value);
+      localSubmitBtn.disabled = state.addingLocal || state.browsingLocal || state.inspectingLocalGit || !hasValidBranch || state.restarting;
+      localSubmitBtn.textContent = state.addingLocal ? "Adding & installing…" : "Add & install";
     }
 
     listEl.replaceChildren();
@@ -1048,7 +1303,7 @@ function initDashboardExtensionsHost() {
       }
       titleWrap.append(titleRow);
 
-      if (item.author || item.repository) {
+      if (item.author || item.repository || item.localPath) {
         const meta = document.createElement("div");
         meta.className = "addon-card-meta";
         if (item.author) {
@@ -1064,6 +1319,12 @@ function initDashboardExtensionsHost() {
           repoLink.rel = "noopener noreferrer";
           repoLink.textContent = item.repository;
           meta.append(repoLink);
+        } else if (item.localPath) {
+          const pathSpan = document.createElement("span");
+          pathSpan.className = "addon-local-path-meta";
+          pathSpan.title = item.localPath;
+          pathSpan.textContent = item.localPath;
+          meta.append(pathSpan);
         }
         if (item.ref && item.ref !== "main") {
           const refPill = document.createElement("code");
@@ -1224,7 +1485,9 @@ function initDashboardExtensionsHost() {
         actions.append(dlBtn);
       }
 
-      if (item.installed && item.managed) {
+      const canRemoveLocal = Boolean((item.localOverride || item.developerFolder) && state.localClient);
+      const canRemoveCatalog = Boolean(!item.localOverride && item.installed && item.managed);
+      if (canRemoveLocal || canRemoveCatalog) {
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
         const isArmed = state.armedRemoveId === item.id;
@@ -1244,35 +1507,13 @@ function initDashboardExtensionsHost() {
             return;
           }
           disarmRemove();
-          void triggerRemove(item);
+          if (canRemoveLocal) {
+            void triggerForgetCustom(item);
+          } else {
+            void triggerRemove(item);
+          }
         });
         actions.append(removeBtn);
-      }
-
-      if (item.localOverride && state.localClient) {
-        const forgetBtn = document.createElement("button");
-        forgetBtn.type = "button";
-        const isArmedForget = state.armedRemoveId === `forget:${item.id}`;
-        forgetBtn.className = isArmedForget ? "rd-btn rd-btn-ghost is-danger is-armed" : "rd-btn rd-btn-ghost is-danger";
-        forgetBtn.dataset.addonAction = "forget";
-        forgetBtn.disabled = isBusy;
-        forgetBtn.textContent = isArmedForget ? "Confirm delete" : (item.installed ? "Remove & delete" : "Delete from list");
-        forgetBtn.addEventListener("click", () => {
-          const armKey = `forget:${item.id}`;
-          if (state.armedRemoveId !== armKey) {
-            disarmRemove();
-            state.armedRemoveId = armKey;
-            state.armTimer = setTimeout(() => {
-              state.armedRemoveId = null;
-              renderAddonsList();
-            }, REMOVE_ARM_TIMEOUT_MS);
-            renderAddonsList();
-            return;
-          }
-          disarmRemove();
-          void triggerForgetCustom(item);
-        });
-        actions.append(forgetBtn);
       }
 
       if (actions.childElementCount > 0) {
@@ -1581,9 +1822,11 @@ function initDashboardExtensionsHost() {
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({ removedBoardId });
-      setStatus(item.kind === "board-package"
-        ? `${item.name} deleted from local list.`
-        : `${item.name} deleted from local list. Saved data in extensions/${item.id}-data/ was kept.`);
+      setStatus(data.localFolderPreserved
+        ? `${item.name} removed from TableTop Beamer. Your local add-on folder was kept untouched.`
+        : (item.kind === "board-package"
+          ? `${item.name} removed from Boards.`
+          : `${item.name} removed from TableTop Beamer.`));
     } catch (err) {
       const msg = err?.message || String(err);
       state.errorsById.set(item.id, msg);
@@ -1677,6 +1920,213 @@ function initDashboardExtensionsHost() {
       setCustomDialogStatus(err?.message || String(err), true);
     } finally {
       state.addingCustom = false;
+      state.activeProgress = null;
+      renderCustomDialogProgress();
+      renderAddonsList();
+      syncProgressPolling();
+    }
+  });
+
+  function setLocalDialogStatus(message, isError = false) {
+    if (!localDialogStatusEl) return;
+    const text = String(message || "").trim();
+    localDialogStatusEl.textContent = text;
+    localDialogStatusEl.hidden = !text;
+    localDialogStatusEl.classList.toggle("is-error", Boolean(isError && text));
+  }
+
+  function resetLocalBranches(placeholderText = "Select a Git folder first…") {
+    state.localGitBranches = [];
+    state.localGitValidPath = "";
+    if (!localBranchSelect) return;
+    localBranchSelect.replaceChildren();
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = placeholderText;
+    localBranchSelect.append(opt);
+    localBranchSelect.value = "";
+  }
+
+  let localGitProbeSeq = 0;
+  let localPathDebounceTimer = null;
+
+  async function inspectLocalGitFolder(rawPath) {
+    const folderPath = String(rawPath || "").trim();
+    if (!folderPath) {
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      renderAddonsList();
+      return;
+    }
+    const seq = ++localGitProbeSeq;
+    state.inspectingLocalGit = true;
+    resetLocalBranches("Reading Git branches…");
+    setLocalDialogStatus("");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/local-git-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (seq !== localGitProbeSeq) return;
+      if (!response.ok || data?.ok === false || !Array.isArray(data?.branches) || data.branches.length === 0) {
+        throw new Error(data?.error || "Folder is not a valid Git repository.");
+      }
+      state.localGitBranches = data.branches;
+      state.localGitValidPath = data.path || folderPath;
+      if (localBranchSelect) {
+        localBranchSelect.replaceChildren();
+        for (const b of data.branches) {
+          const opt = document.createElement("option");
+          opt.value = b;
+          opt.textContent = b === data.currentBranch ? `${b} (checked out)` : b;
+          localBranchSelect.append(opt);
+        }
+        localBranchSelect.value = data.defaultBranch || data.branches[0];
+      }
+      setLocalDialogStatus("");
+    } catch (err) {
+      if (seq !== localGitProbeSeq) return;
+      resetLocalBranches("Not a Git repository");
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      if (seq === localGitProbeSeq) {
+        state.inspectingLocalGit = false;
+        renderAddonsList();
+      }
+    }
+  }
+
+  function closeLocalDialog() {
+    if (!localDialog || state.addingLocal || state.browsingLocal) return;
+    setLocalDialogStatus("");
+    if (localDialog.open) localDialog.close();
+  }
+
+  openLocalBtn?.addEventListener("click", () => {
+    if (!localDialog || !state.localClient || state.addingLocal) return;
+    setLocalDialogStatus("");
+    if (!localPathInput?.value?.trim()) {
+      resetLocalBranches();
+    } else if (localPathInput.value.trim() !== state.localGitValidPath) {
+      void inspectLocalGitFolder(localPathInput.value);
+    }
+    if (!localDialog.open) localDialog.showModal();
+    renderAddonsList();
+    localPathInput?.focus();
+  });
+
+  localPathInput?.addEventListener("input", () => {
+    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
+    const val = (localPathInput.value || "").trim();
+    if (!val) {
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      renderAddonsList();
+      return;
+    }
+    localPathDebounceTimer = setTimeout(() => {
+      void inspectLocalGitFolder(localPathInput.value);
+    }, 350);
+  });
+  localPathInput?.addEventListener("change", () => {
+    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
+    void inspectLocalGitFolder(localPathInput.value);
+  });
+
+  localCancelBtn?.addEventListener("click", closeLocalDialog);
+  localDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeLocalDialog();
+  });
+  localDialog?.addEventListener("click", (event) => {
+    if (event.target === localDialog) closeLocalDialog();
+  });
+
+  localBrowseBtn?.addEventListener("click", async () => {
+    if (state.browsingLocal || state.addingLocal || !state.localClient) return;
+    state.browsingLocal = true;
+    setLocalDialogStatus("");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/browse-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || "Could not open folder picker.");
+      }
+      if (data.path && localPathInput) {
+        localPathInput.value = data.path;
+        state.browsingLocal = false;
+        await inspectLocalGitFolder(data.path);
+        localBranchSelect?.focus();
+        return;
+      } else if (data.supported === false) {
+        setLocalDialogStatus("Native folder picker unavailable on this display; paste the Git folder path directly above.");
+      }
+    } catch (err) {
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.browsingLocal = false;
+      renderAddonsList();
+    }
+  });
+
+  localFormEl?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.addingLocal || !state.localClient) return;
+    const folderPath = (localPathInput?.value || "").trim();
+    const branch = (localBranchSelect?.value || "").trim();
+    if (!folderPath || !branch) return;
+    state.addingLocal = true;
+    state.activeProgress = {
+      id: "__local__",
+      stage: "loading",
+      label: `Installing from local Git folder (${branch})…`,
+      detail: folderPath,
+      percent: null,
+    };
+    setLocalDialogStatus("");
+    renderCustomDialogProgress();
+    renderAddonsList();
+    syncProgressPolling();
+    try {
+      const response = await fetch("/api/platform/extensions/local-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath, branch }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Local add-on install failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
+      if (localPathInput) localPathInput.value = "";
+      resetLocalBranches();
+      setLocalDialogStatus("");
+      if (localDialog?.open) localDialog.close();
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog();
+      const name = data?.entry?.name || data?.id || "Add-on";
+      if (data.restartRequired && state.canRestart) {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } else if (data.restartRequired) {
+        setStatus(`${name} updated from local Git folder. Restart TableTop Beamer to apply.`);
+      } else {
+        setStatus(`${name} added from local Git folder (${branch}) — now selectable under Boards.`);
+      }
+    } catch (err) {
+      setLocalDialogStatus(err?.message || String(err), true);
+    } finally {
+      state.addingLocal = false;
       state.activeProgress = null;
       renderCustomDialogProgress();
       renderAddonsList();

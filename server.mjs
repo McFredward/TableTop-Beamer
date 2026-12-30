@@ -37,6 +37,7 @@ import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
 import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/domain/platform-board.js";
 import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
+import { readDisabledDeveloperAddonIds } from "./src/server/extension-catalog.mjs";
 import { createExtensionInstaller } from "./src/server/extension-installer.mjs";
 import { BOARD_PACKAGE_STATE_FILE, createBoardPackageAddonAdapter } from "./src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
@@ -307,6 +308,7 @@ platformExtensionHost = createPlatformExtensionHost({
   getBoard: (boardId) => readConfiguredBoard(boardId),
   getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
   extensionsDir: path.join(ROOT_DIR, "extensions"),
+  isExtensionDisabled: (extId) => readDisabledDeveloperAddonIds(path.join(ROOT_DIR, "config", "extensions.local.json")).includes(String(extId || "").toLowerCase()),
   hostHelpers: { resolveCliBinary, extractJsonFromText },
 });
 const boardPackageAddonAdapter = createBoardPackageAddonAdapter({

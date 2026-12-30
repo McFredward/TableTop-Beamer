@@ -126,10 +126,13 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   if (!raw || typeof raw !== "object") return null;
   const id = typeof raw.id === "string" ? raw.id.trim().toLowerCase() : "";
   const repository = typeof raw.repository === "string" ? raw.repository.trim() : "";
+  const localPath = localOverride && typeof raw.localPath === "string" ? raw.localPath.trim() : "";
   const rawCommit = typeof raw.commit === "string" ? raw.commit.trim().toLowerCase() : "";
-  if (!EXTENSION_ID_RE.test(id) || !REPO_RE.test(repository)) {
-    return null;
-  }
+  if (!EXTENSION_ID_RE.test(id)) return null;
+  // Official entries always require a valid GitHub `owner/repo`.
+  // Local override entries may specify a `localPath` instead of a GitHub repository.
+  if (repository && !REPO_RE.test(repository)) return null;
+  if (!repository && !localPath) return null;
   // When `commit` is explicitly specified, it must be a valid 40-char SHA.
   // Entries without a static commit dynamically resolve the latest `main` branch commit.
   if (rawCommit && !COMMIT_RE.test(rawCommit)) {
@@ -141,10 +144,10 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   const description = typeof raw.description === "string" ? raw.description.trim().slice(0, 280) : "";
   const author = typeof raw.author === "string" && raw.author.trim()
     ? raw.author.trim().slice(0, 64)
-    : repository.split("/")[0];
+    : (repository ? repository.split("/")[0] : "");
   const homepage = typeof raw.homepage === "string" && /^https?:\/\//i.test(raw.homepage.trim())
     ? raw.homepage.trim().slice(0, 240)
-    : `https://github.com/${repository}`;
+    : (repository ? `https://github.com/${repository}` : "");
 
   const kind = raw.kind === "board-package" || raw.kind === "sdk" ? raw.kind : "";
   const version = normalizeAddonVersion(raw.version);
@@ -165,6 +168,9 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   // Private/local source overrides are ONLY honored from the operator's local
   // gitignored `config/extensions.local.json`, never from public catalog entries.
   if (localOverride) {
+    if (localPath) {
+      entry.localPath = localPath;
+    }
     if (typeof raw.ref === "string" && raw.ref.trim() && SAFE_REF_RE.test(raw.ref.trim()) && !raw.ref.includes("..")) {
       entry.ref = raw.ref.trim().slice(0, 120);
     }
@@ -178,8 +184,10 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   return entry;
 }
 
-export function readLocalCatalogEntries(localCatalogPath) {
-  if (!localCatalogPath || !existsSync(localCatalogPath)) return [];
+export function readLocalCatalogState(localCatalogPath) {
+  if (!localCatalogPath || !existsSync(localCatalogPath)) {
+    return { extensions: [], disabledIds: [] };
+  }
   try {
     const rawText = readFileSync(localCatalogPath, "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(rawText);
@@ -189,17 +197,37 @@ export function readLocalCatalogEntries(localCatalogPath) {
       const entry = normalizeCatalogEntry(raw, { localOverride: true });
       if (entry) out.push(entry);
     }
-    return out;
+    const disabledRaw = Array.isArray(parsed?.disabledIds) ? parsed.disabledIds : [];
+    const disabledIds = [...new Set(
+      disabledRaw
+        .map(v => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+        .filter(v => EXTENSION_ID_RE.test(v)),
+    )];
+    return { extensions: out, disabledIds };
   } catch (err) {
     console.warn("[extension-catalog] Failed to parse local catalog:", err?.message || err);
-    return [];
+    return { extensions: [], disabledIds: [] };
   }
 }
 
-export function writeLocalCatalogEntries(localCatalogPath, entries) {
+export function readLocalCatalogEntries(localCatalogPath) {
+  return readLocalCatalogState(localCatalogPath).extensions;
+}
+
+export function readDisabledDeveloperAddonIds(localCatalogPath) {
+  return readLocalCatalogState(localCatalogPath).disabledIds;
+}
+
+export function writeLocalCatalogEntries(localCatalogPath, entries, { disabledIds = null } = {}) {
   if (!localCatalogPath) throw new Error("Missing localCatalogPath.");
   const dir = path.dirname(localCatalogPath);
   mkdirSync(dir, { recursive: true });
+  const prevDisabled = disabledIds === null ? readDisabledDeveloperAddonIds(localCatalogPath) : disabledIds;
+  const cleanDisabled = [...new Set(
+    (Array.isArray(prevDisabled) ? prevDisabled : [])
+      .map(v => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+      .filter(v => EXTENSION_ID_RE.test(v)),
+  )];
   const clean = [];
   const seen = new Set();
   for (const raw of Array.isArray(entries) ? entries : []) {
@@ -213,18 +241,23 @@ export function writeLocalCatalogEntries(localCatalogPath, entries) {
       label: norm.label,
       name: norm.name,
       description: norm.description,
-      author: norm.author,
-      repository: norm.repository,
+      ...(norm.author ? { author: norm.author } : {}),
+      ...(norm.repository ? { repository: norm.repository } : {}),
       ...(norm.commit ? { commit: norm.commit } : {}),
-      homepage: norm.homepage,
+      ...(norm.homepage ? { homepage: norm.homepage } : {}),
+      ...(norm.localPath ? { localPath: norm.localPath } : {}),
       ...(norm.ref ? { ref: norm.ref } : {}),
       ...(norm.cloneUrl ? { cloneUrl: norm.cloneUrl } : {}),
       ...(norm.archiveUrl ? { archiveUrl: norm.archiveUrl } : {}),
     };
     clean.push(serialized);
   }
+  const payload = {
+    extensions: clean,
+    ...(cleanDisabled.length ? { disabledIds: cleanDisabled } : {}),
+  };
   const tmpPath = `${localCatalogPath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmpPath, `${JSON.stringify({ extensions: clean }, null, 2)}\n`, "utf8");
+  writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   renameSync(tmpPath, localCatalogPath);
   return clean;
 }
