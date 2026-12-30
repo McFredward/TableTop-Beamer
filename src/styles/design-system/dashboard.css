@@ -744,8 +744,32 @@ body[data-output-role="final-output"] #ai-settings-page {
   flex: 0 0 auto;
 }
 
-.ai-page-topbar-status[hidden] {
+.ai-page-topbar-status[hidden],
+.ai-page-board-picker[hidden] {
   display: none !important;
+}
+
+.ai-page-board-picker {
+  display: grid;
+  gap: 2px;
+  flex: 0 0 auto;
+  min-width: 190px;
+}
+
+.ai-page-board-picker .rd-caption {
+  margin: 0;
+  color: var(--c-text-3);
+}
+
+.ai-page-board-picker select {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .ai-topbar-pill {
@@ -822,6 +846,10 @@ body[data-output-role="final-output"] #ai-settings-page {
   border: 1px solid var(--c-border-str);
   background: var(--c-bg-raised);
   box-shadow: var(--c-shadow);
+}
+
+.ai-page-panel[hidden] {
+  display: none !important;
 }
 
 .ai-page-panel-title {
@@ -3946,18 +3974,18 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
   color: var(--c-text-3);
 }
 
-/* Settings -> AI Top-Level Game-Scoped Hub (Board Games · Nemesis vs Wargames / RPG · Battlemaps) */
+/* Settings -> AI Top-Level Board-Scoped Hub */
 .ai-module-hub {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin-bottom: 20px;
 }
 
-@media (max-width: 860px) {
-  .ai-module-hub {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.ai-module-hub[hidden],
+.ai-game-group[hidden],
+#ai-settings-page .ai-module-tab-btn[hidden] {
+  display: none !important;
 }
 
 .ai-game-group {
@@ -5085,6 +5113,11 @@ button.is-ai-unavailable:hover {
   border-radius: var(--rd-r-sm, 8px);
   background: var(--c-surface);
   font-size: 12.5px;
+}
+
+.addon-update-list[hidden],
+.camera-setup[hidden] {
+  display: none !important;
 }
 
 .addon-update-list li {
@@ -6806,6 +6839,11 @@ body:not([data-no-boards="1"]) #dashboard-no-boards-panel,
 
 .dir-obsidian .board-empty-state {
   padding: 24px;
+}
+
+.dir-obsidian .board-empty-state[hidden],
+.dir-obsidian :is(#board-empty-state, #dashboard-no-boards-panel, #ai-settings-empty-state, #global-animation-panel .board-create-row) button.rd-btn[hidden] {
+  display: none !important;
 }
 
 .dir-obsidian .board-empty-state-card {

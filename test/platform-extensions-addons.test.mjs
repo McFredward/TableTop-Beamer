@@ -1046,7 +1046,7 @@ test("custom GitHub URL add-ons persist locally only, support refresh/forget, an
   assert.deepEqual(officialIds, ["frostpunk", "nemesis", "wargame"]);
   for (const entry of EXTENSION_CATALOG) {
     assert.equal(entry.author, "McFredward");
-    assert.equal(entry.version, "1.0.0");
+    assert.match(entry.version, /^\d+\.\d+\.\d+/);
     assert.ok(/^McFredward\/tt-beamer-addon-/.test(entry.repository), `Unexpected repo: ${entry.repository}`);
   }
 

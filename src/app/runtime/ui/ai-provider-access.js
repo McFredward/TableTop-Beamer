@@ -999,7 +999,7 @@ function buildProviderAccessSection(opts = {}) {
 
   const sharedHint = document.createElement("p");
   sharedHint.className = "settings-hint";
-  sharedHint.textContent = "Shared across all installed AI add-ons — sign in once per CLI or API key and reuse it everywhere.";
+  sharedHint.textContent = "Shared across all installed boards with cloud AI features — sign in once per CLI or API key and reuse it everywhere.";
   provBox.append(sharedHint);
 
   if (providerData?.remoteBlocked) {

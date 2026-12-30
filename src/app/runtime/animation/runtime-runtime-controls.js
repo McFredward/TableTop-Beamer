@@ -186,7 +186,7 @@
       const list = Array.isArray(configured) ? configured : ["rooms", "areas", "objects", "animations"];
       return {
         tabs: new Set(list.filter(t => t !== "board" && t !== "addons")),
-        reason: `Not used by ${boardObj?.label || boardObj?.id || "this add-on"}`,
+        reason: `Not used by ${boardObj?.label || boardObj?.id || "this board"}`,
       };
     }
     if (isWargameSettingsMode()) {

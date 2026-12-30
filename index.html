@@ -95,7 +95,7 @@
             </div>
             <h2 class="board-empty-state-title">No boards installed yet</h2>
             <p class="board-empty-state-body">
-              Install ready-made boards and game modes from the <strong>Add-on Store</strong>, or create your own from a board image or <strong>.zip</strong> package.
+              Install boards and game modes from the <strong>Add-on Store</strong>, or create your own from a board image or <strong>.zip</strong> package.
             </p>
             <div class="board-empty-state-actions">
               <button id="empty-state-open-addons" type="button" class="rd-btn rd-btn-primary">Open Add-on Store</button>
@@ -320,7 +320,7 @@
         data-view="dashboard">
         <h2>Get started</h2>
         <p class="settings-hint">
-          No boards are installed yet. Open the Add-on Store to install official boards and game modes, or create a custom board.
+          No boards are installed yet. Open the Add-on Store to install boards and game modes, or create a custom board.
         </p>
         <div class="no-boards-sidebar-actions">
           <button id="sidebar-empty-open-addons" type="button" class="rd-btn rd-btn-primary">Open Add-on Store</button>
@@ -1216,12 +1216,16 @@
         <h1 class="rd-h1">AI Features</h1>
       </div>
       <div id="ai-page-topbar-status" class="ai-page-topbar-status" hidden></div>
+      <label id="ai-page-board-picker" class="anim-editor-board-picker ai-page-board-picker">
+        <span class="rd-caption">Board</span>
+        <select id="ai-page-board-select" aria-label="Select board for AI settings"></select>
+      </label>
     </header>
     <main class="ai-page-body">
-      <nav id="ai-module-tabs" class="ai-module-hub" role="tablist" aria-label="AI features by add-on" hidden></nav>
-      <section id="ai-settings-empty-state" class="ai-page-panel">
-        <h2 class="ai-page-panel-title">No AI add-ons installed</h2>
-        <p class="settings-hint">Install an add-on that includes AI features (such as piece recognition, an AI opponent, or local map tools) from the Add-on Store to configure it here.</p>
+      <nav id="ai-module-tabs" class="ai-module-hub" role="tablist" aria-label="AI features for selected board" hidden></nav>
+      <section id="ai-settings-empty-state" class="ai-page-panel" hidden>
+        <h2 id="ai-settings-empty-title" class="ai-page-panel-title">No AI features for this board</h2>
+        <p id="ai-settings-empty-body" class="settings-hint">Switch to another board above or install boards with AI features (such as piece recognition, an AI opponent, or local map tools) from the Add-on Store.</p>
         <div class="board-empty-state-actions" style="justify-content:flex-start">
           <button id="ai-empty-browse-addons" type="button" class="rd-btn rd-btn-primary">Open Add-on Store</button>
         </div>

@@ -592,8 +592,8 @@ function initDashboardExtensionsHost() {
         ...(ext?.board?.id ? [ext.board.id] : []),
       ];
       const aiGroup = ext?.settings?.aiGroup || null;
-      const groupId = aiGroup?.id || "addons";
-      const groupLabel = aiGroup?.label || "Add-ons";
+      const groupId = aiGroup?.id || ext.id || "board";
+      const groupLabel = aiGroup?.label || ext.name || ext.id;
 
       for (const aiSpec of specs) {
         if (!aiSpec?.id || !aiSpec?.module) continue;
@@ -963,6 +963,7 @@ function initDashboardExtensionsHost() {
     } else if (prevActiveId && availableIds.includes(prevActiveId)) {
       window.TT_BEAMER_RUNTIME_FX_PANELS_INSIDE_OUTSIDE?.syncOutsideRuntimeMirror?.(prevActiveId);
     }
+    window.TT_BEAMER_AI_STUDIO_SETTINGS?.syncBoardContext?.();
   }
 
   function selectAddonBoard(boardId) {

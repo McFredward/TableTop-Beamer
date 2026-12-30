@@ -347,6 +347,7 @@
     }
     try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
     try { window.TT_BEAMER_STAGE_FULLSCREEN?.render?.(); } catch {}
+    try { window.TT_BEAMER_AI_STUDIO_SETTINGS?.syncBoardContext?.(); } catch {}
   }
 
   // Delete an imported board on the server, then drop it from the

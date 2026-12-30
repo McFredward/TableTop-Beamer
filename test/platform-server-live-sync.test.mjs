@@ -696,7 +696,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.ok(storeCheck.detailHighlightCount >= 4, "Nemesis Detail View must list add-on highlights");
       assert.equal(storeCheck.detailBoardCount, 4, "Nemesis Detail View must list all 4 included boards");
       assert.equal(storeCheck.returnedToGrid, true, "Back button in Detail View must return cleanly to Store grid");
-      assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.0", "v1.0.0"], "Store tiles must show clean semantic versions");
+      assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.0", "v1.0.1"], "Store tiles must show clean semantic versions");
       for (const ratio of storeCheck.thumbRatios) {
         assert.ok(Math.abs(ratio - 1.6) < 0.12, `Tile thumbnail must maintain 16:10 aspect ratio (~1.6), got ${ratio}`);
       }
@@ -726,6 +726,79 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(storeCheck.openedViaSettingsTab, true, "Clicking Settings -> Add-ons must open Store modal while keeping Board tab active underneath");
       assert.equal(storeCheck.reopenedViaSettingsTab, true, "Clicking Settings -> Add-ons a second time must re-open Store modal cleanly");
       assert.equal(closedAfterEscape, true, "Pressing Escape must close Store modal");
+
+      // Board-scoped AI Settings check: on 0 boards, shows "No boards installed" (never "No AI add-ons installed"),
+      // hides top-right board picker, and hides empty-state cleanly (CSS [hidden] not overridden by display:grid)
+      // when a board with AI modules is present.
+      const aiScopedCheck = await page.evaluate(() => {
+        const aiView = window.TT_BEAMER_AI_SETTINGS_VIEW;
+        const aiHub = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+        aiView?.open?.();
+        const empty0Display = getComputedStyle(document.getElementById("ai-settings-empty-state")).display;
+        const empty0Title = document.getElementById("ai-settings-empty-title")?.textContent || "";
+        const picker0Display = getComputedStyle(document.getElementById("ai-page-board-picker")).display;
+
+        // Simulate two boards (one with AI, one without) in #board-select & register a test AI module for board-a
+        const boardSel = document.getElementById("board-select");
+        boardSel.replaceChildren();
+        boardSel.disabled = false;
+        boardSel.append(new Option("Alpha Board", "alpha-board"), new Option("Beta Board", "beta-board"));
+        boardSel.value = "alpha-board";
+        aiHub.registerAddonAiModule({
+          id: "alpha-ai-test",
+          addonId: "alpha-addon",
+          boardId: "alpha-board",
+          boardIds: ["alpha-board"],
+          groupId: "alpha",
+          groupLabel: "Alpha Board",
+          title: "Alpha Assistant",
+          scopeKind: "cloud",
+          mount: (host) => { host.textContent = "Alpha mounted"; },
+        });
+        aiHub.syncBoardContext();
+
+        const picker1Display = getComputedStyle(document.getElementById("ai-page-board-picker")).display;
+        const picker1Val = document.getElementById("ai-page-board-select")?.value;
+        const empty1Display = getComputedStyle(document.getElementById("ai-settings-empty-state")).display;
+        const hub1Display = getComputedStyle(document.getElementById("ai-module-tabs")).display;
+
+        // Switch top-right AI board picker to beta-board (no AI) -> shows board-specific empty state, dashboard stays on alpha-board!
+        const aiBoardSel = document.getElementById("ai-page-board-select");
+        aiBoardSel.value = "beta-board";
+        aiBoardSel.dispatchEvent(new Event("change", { bubbles: true }));
+        const dashBoardUnchanged = boardSel.value === "alpha-board";
+        const emptyBetaDisplay = getComputedStyle(document.getElementById("ai-settings-empty-state")).display;
+        const emptyBetaTitle = document.getElementById("ai-settings-empty-title")?.textContent || "";
+        const hubBetaDisplay = getComputedStyle(document.getElementById("ai-module-tabs")).display;
+
+        // Cleanup simulated state
+        aiHub.unregisterAddonAiModule("alpha-ai-test");
+        aiView?.close?.({ skipReturn: true });
+        return {
+          empty0Display,
+          empty0Title,
+          picker0Display,
+          picker1Display,
+          picker1Val,
+          empty1Display,
+          hub1Display,
+          dashBoardUnchanged,
+          emptyBetaDisplay,
+          emptyBetaTitle,
+          hubBetaDisplay,
+        };
+      });
+      assert.notEqual(aiScopedCheck.empty0Display, "none", "0-board AI Settings must show empty state");
+      assert.equal(aiScopedCheck.empty0Title, "No boards installed", "0-board AI Settings must say 'No boards installed', not 'No AI add-ons installed'");
+      assert.equal(aiScopedCheck.picker0Display, "none", "0-board AI Settings must hide board picker");
+      assert.notEqual(aiScopedCheck.picker1Display, "none", "AI Settings must show top-right board picker when boards exist");
+      assert.equal(aiScopedCheck.picker1Val, "alpha-board", "AI Settings board picker must default to the active dashboard board");
+      assert.equal(aiScopedCheck.empty1Display, "none", "AI Settings empty state must be completely hidden (display: none) when selected board has AI modules");
+      assert.notEqual(aiScopedCheck.hub1Display, "none", "AI module tabs must be visible when selected board has AI modules");
+      assert.equal(aiScopedCheck.dashBoardUnchanged, true, "Switching AI Settings top-right board dropdown must NOT change the Dashboard active board");
+      assert.notEqual(aiScopedCheck.emptyBetaDisplay, "none", "Switching AI Settings to a non-AI board must show its empty state");
+      assert.equal(aiScopedCheck.emptyBetaTitle, "No AI features for Beta Board");
+      assert.equal(aiScopedCheck.hubBetaDisplay, "none", "AI module tabs must hide when switched to a board with no AI features");
 
       // Core 3D occlusion geometry module runs cleanly inside real Chromium
       const occlusionCheck = await page.evaluate(async () => {
