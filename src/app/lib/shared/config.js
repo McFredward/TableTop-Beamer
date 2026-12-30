@@ -34,10 +34,7 @@
     })),
   }));
 
-  const ROOM_GIF_ANIMATION_ASSETS = {
-    kaputt: toRootAssetPath("resources/animations/malfunction.gif"),
-    fire: toRootAssetPath("resources/animations/fire.gif"),
-  };
+  const ROOM_GIF_ANIMATION_ASSETS = {};
 
   const ROOM_GLOBAL_EQUIVALENT_MAP = {
     alarm: "intruder-alert",
@@ -45,40 +42,14 @@
   };
 
   const ROOM_ANIMATIONS = [
-    { id: "kaputt", label: "Malfunction (malfunction.gif)" },
-    { id: "fire", label: "Fire (fire.gif)" },
-    { id: "slime", label: "Slime (slime.gif)" },
-    { id: "scanning", label: "Scanning" },
     { id: "flicker", label: "Light Flicker (global hull-flicker)" },
     { id: "alarm", label: "Alarm" },
+    { id: "scanning", label: "Scanning" },
+    { id: "slime", label: "Slime" },
   ];
 
   function createDefaultRoomAnimationDefinitions() {
     return [
-      {
-        id: "kaputt",
-        name: "Malfunction",
-        assetType: "gif",
-        assetRef: toRootAssetPath("resources/animations/malfunction.gif"),
-      },
-      {
-        id: "fire",
-        name: "Fire",
-        assetType: "gif",
-        assetRef: toRootAssetPath("resources/animations/fire.gif"),
-      },
-      {
-        id: "slime",
-        name: "Slime",
-        assetType: "coded",
-        assetRef: "special-slime",
-      },
-      {
-        id: "scanning",
-        name: "Scanning",
-        assetType: "coded",
-        assetRef: "special-scanning",
-      },
       {
         id: "flicker",
         name: "Light Flicker",
@@ -90,6 +61,18 @@
         name: "Alarm",
         assetType: "coded",
         assetRef: "intruder-alert",
+      },
+      {
+        id: "scanning",
+        name: "Scanning",
+        assetType: "coded",
+        assetRef: "special-scanning",
+      },
+      {
+        id: "slime",
+        name: "Slime",
+        assetType: "coded",
+        assetRef: "special-slime",
       },
     ];
   }
@@ -150,17 +133,7 @@
   ];
   const SOUND_MAPPING_NONE = "none";
 
-  const EVENT_SOUND_ASSETS = Object.fromEntries(
-    Object.entries({
-      "intruder-alert": ["resources/sounds/alarm.mp3", "resources/sounds/monsters/048.wav"],
-      "power-outage": ["resources/sounds/power/3.wav"],
-      "alarm-beacon": ["resources/sounds/alarm.mp3"],
-      "electrical-arc": ["resources/sounds/electricity.mp3"],
-      alarm: ["resources/sounds/alarm.mp3"],
-      flicker: ["resources/sounds/electricity.mp3"],
-      fire: ["resources/sounds/power/3.wav"],
-    }).map(([animationId, assetPaths]) => [animationId, assetPaths.map(toRootAssetPath)]),
-  );
+  const EVENT_SOUND_ASSETS = {};
 
   const ALL_SOUND_ASSET_PATHS = Array.from(new Set(Object.values(EVENT_SOUND_ASSETS).flat()));
 

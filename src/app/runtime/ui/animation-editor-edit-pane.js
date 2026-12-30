@@ -759,8 +759,9 @@
             value => update("aftermathRoomIds", value));
           makeEditorNumber(group, "Ignition window for remaining rooms (ms)", sequence.fireSpreadMs ?? 3000, 500, 8000, 50,
             value => update("fireSpreadMs", value));
-          const fireGif = sequence.fireGif || "/resources/animations/fire.gif";
-          makeEditorSelect(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
+          const fireGif = sequence.fireGif || gifs[0] || "";
+          const fireGifOptions = [["", "Off (no GIF)"], ...[...new Set([fireGif, ...gifs].filter(Boolean))].map(path => [path, path.split("/").pop()])];
+          makeEditorSelect(group, "Fire GIF", fireGifOptions,
             fireGif, value => update("fireGif", value));
           makeEditorSelect(group, "Fire background sound from room animation", [["", "Off"],
             ...roomAnimations.map(animation => [animation.id, animation.name])],

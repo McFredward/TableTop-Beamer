@@ -128,7 +128,7 @@ export const EXTENSION_CATALOG = Object.freeze([
     id: "nemesis",
     kind: "sdk",
     category: "boardgame",
-    version: "1.0.3",
+    version: "1.0.4",
     label: "Nemesis & Nemesis Lockdown",
     name: "Nemesis & Nemesis Lockdown",
     description: "Nemesis (Boards A/B) and Nemesis: Lockdown (Boards A/B) with local camera piece recognition, ship ambience, and AI Intruder Player.",

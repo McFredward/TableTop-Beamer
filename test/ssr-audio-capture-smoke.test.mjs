@@ -22,7 +22,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
-  existsSync,
   mkdirSync,
   readFileSync,
   unlinkSync,
@@ -31,28 +30,53 @@ import {
 import http from "node:http";
 import path from "node:path";
 
-const ALARM_MP3 = path.resolve("./resources/sounds/alarm.mp3");
 const TMPDIR = "/tmp/ttbeamer-wave0";
 const CAPTURED_WEBM = path.join(TMPDIR, "captured.webm");
 const DECODED_WAV = path.join(TMPDIR, "decoded.wav");
 const DISPLAY = ":99";
 
+// Generate a self-contained 1-second 440Hz PCM WAV tone so the smoke gate does
+// not depend on any board-specific audio file bundled in Core resources/.
+function createSyntheticToneWav(durationSec = 1, sampleRate = 16000, freqHz = 440) {
+  const numSamples = Math.floor(durationSec * sampleRate);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i++) {
+    const sample = Math.round(Math.sin((2 * Math.PI * freqHz * i) / sampleRate) * 24000);
+    buf.writeInt16LE(sample, 44 + i * 2);
+  }
+  return buf;
+}
+
 // puppeteer-stream's chrome extension cannot capture file:// pages
 // (activeTab permission is bound to http(s)://). We therefore serve
-// the fixture + alarm.mp3 over a tiny in-process http server.
-function startFixtureServer(alarmBytes, htmlBody) {
+// the fixture + synthetic WAV over a tiny in-process http server.
+function startFixtureServer(audioBytes, htmlBody) {
   const server = http.createServer((req, res) => {
     if (req.url === "/" || req.url === "/index.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(htmlBody);
       return;
     }
-    if (req.url === "/alarm.mp3") {
+    if (req.url === "/tone.wav") {
       res.writeHead(200, {
-        "content-type": "audio/mpeg",
-        "content-length": alarmBytes.length,
+        "content-type": "audio/wav",
+        "content-length": audioBytes.length,
       });
-      res.end(alarmBytes);
+      res.end(audioBytes);
       return;
     }
     res.writeHead(404);
@@ -95,23 +119,22 @@ test(
       "Xvfb not on PATH — install via `apt install xvfb`",
     );
     assert.ok(await hasBin("ffmpeg"), "ffmpeg not on PATH");
-    assert.ok(existsSync(ALARM_MP3), `alarm.mp3 not found at ${ALARM_MP3}`);
 
     // 2. Tmp dir
     mkdirSync(TMPDIR, { recursive: true });
 
-    // 3. Start tiny http server that serves alarm.mp3 + autoplay HTML.
+    // 3. Start tiny http server that serves synthetic tone.wav + autoplay HTML.
     //    puppeteer-stream's chrome extension cannot capture file:// pages
     //    (activeTab permission is bound to http(s)://).
-    const alarmBytes = readFileSync(ALARM_MP3);
+    const audioBytes = createSyntheticToneWav(2);
     const htmlBody = `<!doctype html><html><body>
-        <audio id="a" autoplay loop src="/alarm.mp3"></audio>
+        <audio id="a" autoplay loop src="/tone.wav"></audio>
         <script>
           const a = document.getElementById("a");
           a.play().catch(e => { document.title = "PLAY_FAIL:" + e.message; });
         </script>
       </body></html>`;
-    const { server, port } = await startFixtureServer(alarmBytes, htmlBody);
+    const { server, port } = await startFixtureServer(audioBytes, htmlBody);
     t.after(() => {
       try {
         server.close();
@@ -242,11 +265,10 @@ test(
 );
 
 test(
-  "Wave 0 scaffold: alarm.mp3 fixture exists in resources/sounds/",
+  "Wave 0 scaffold: synthetic audio gate WAV fixture generates cleanly",
   () => {
-    assert.ok(
-      existsSync("./resources/sounds/alarm.mp3"),
-      "alarm.mp3 must exist as the audio gate fixture",
-    );
+    const wav = createSyntheticToneWav(1);
+    assert.equal(wav.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.ok(wav.length > 1000, "synthetic tone WAV must contain non-empty PCM samples");
   },
 );

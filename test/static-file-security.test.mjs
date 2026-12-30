@@ -196,20 +196,28 @@ test("live HTTP server blocks private files (credentials, logs, .env, .git, serv
     }
 
     // Legitimate frontend & asset routes still work cleanly!
-    const mustAllow = [
-      "/",
-      "/output/",
-      "/src/styles.css",
-      "/src/app.js",
-      "/config/global-defaults.json",
-      "/scripts/setup-pi-output.sh",
-      "/scripts/setup-windows-output.ps1",
-      "/vendor/polygon-clipping.js",
-      "/resources/animations/snow.gif",
-    ];
-    for (const p of mustAllow) {
-      const resp = await fetch(`${base}${p}`);
-      assert.equal(resp.status, 200, `Expected 200 for legitimate static asset ${p}, got ${resp.status}`);
+    const probeRel = path.join("resources", "animations", `_security-probe-${process.pid}.gif`);
+    const probeAbs = path.join(ROOT, probeRel);
+    await mkdir(path.dirname(probeAbs), { recursive: true });
+    await writeFile(probeAbs, Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "binary"));
+    try {
+      const mustAllow = [
+        "/",
+        "/output/",
+        "/src/styles.css",
+        "/src/app.js",
+        "/config/global-defaults.json",
+        "/scripts/setup-pi-output.sh",
+        "/scripts/setup-windows-output.ps1",
+        "/vendor/polygon-clipping.js",
+        `/${probeRel.replaceAll("\\", "/")}`,
+      ];
+      for (const p of mustAllow) {
+        const resp = await fetch(`${base}${p}`);
+        assert.equal(resp.status, 200, `Expected 200 for legitimate static asset ${p}, got ${resp.status}`);
+      }
+    } finally {
+      await rm(probeAbs, { force: true }).catch(() => {});
     }
 
     // HEAD request returns 200 with empty body

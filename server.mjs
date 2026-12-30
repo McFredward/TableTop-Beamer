@@ -233,6 +233,25 @@ const genericAiTts = createGenericAiTtsService({
   credentialsStore: xenoAiCredentials,
   getSpeechLanguage: () => speechLanguage,
 });
+const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
+  ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
+  : path.join(ROOT_DIR, "config", "battlemaps");
+const BOARD_STORAGE_DIR = process.env.TT_BEAMER_BOARDS_DIR
+  ? path.resolve(process.env.TT_BEAMER_BOARDS_DIR)
+  : path.join(ROOT_DIR, "config", "boards");
+const BOARD_ASSETS_DIR = path.join(BOARD_STORAGE_DIR, "assets");
+const EXTENSIONS_DIR = process.env.TT_BEAMER_EXTENSIONS_DIR
+  ? path.resolve(process.env.TT_BEAMER_EXTENSIONS_DIR)
+  : path.join(ROOT_DIR, "extensions");
+const LOCAL_EXTENSIONS_CATALOG_PATH = process.env.TT_BEAMER_LOCAL_CATALOG_PATH
+  ? path.resolve(process.env.TT_BEAMER_LOCAL_CATALOG_PATH)
+  : path.join(ROOT_DIR, "config", "extensions.local.json");
+const configuredBoardCache = new Map(); // safeFileName -> { mtimeMs, size, board }
+const builtinAddons = createBuiltinAddonsRegistry({
+  rootDir: ROOT_DIR,
+  builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
+});
+void builtinAddons.discover().catch(() => {});
 let platformExtensionHost = null;
 const platformService = createPlatformService({
   stateFile: process.env.TT_BEAMER_PLATFORM_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-platform-state.json"),
@@ -258,24 +277,6 @@ const platformService = createPlatformService({
     }
   },
 });
-const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
-  ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
-  : path.join(ROOT_DIR, "config", "battlemaps");
-const BOARD_STORAGE_DIR = process.env.TT_BEAMER_BOARDS_DIR
-  ? path.resolve(process.env.TT_BEAMER_BOARDS_DIR)
-  : path.join(ROOT_DIR, "config", "boards");
-const BOARD_ASSETS_DIR = path.join(BOARD_STORAGE_DIR, "assets");
-const EXTENSIONS_DIR = process.env.TT_BEAMER_EXTENSIONS_DIR
-  ? path.resolve(process.env.TT_BEAMER_EXTENSIONS_DIR)
-  : path.join(ROOT_DIR, "extensions");
-const LOCAL_EXTENSIONS_CATALOG_PATH = process.env.TT_BEAMER_LOCAL_CATALOG_PATH
-  ? path.resolve(process.env.TT_BEAMER_LOCAL_CATALOG_PATH)
-  : path.join(ROOT_DIR, "config", "extensions.local.json");
-const builtinAddons = createBuiltinAddonsRegistry({
-  rootDir: ROOT_DIR,
-  builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
-});
-void builtinAddons.discover().catch(() => {});
 
 platformExtensionHost = createPlatformExtensionHost({
   platformService,
@@ -477,8 +478,6 @@ function getPlatformCameraCalibrationMap(boardId) {
   const surface = Array.isArray(profile?.objectCalibration?.surface) ? profile.objectCalibration.surface : null;
   return { profileId, grid, surface };
 }
-
-const configuredBoardCache = new Map(); // safeFileName -> { mtimeMs, size, board }
 
 // RPG / Wargame automatic figure detection worker archived in v2.3.0 (see docs/archive/wargame-figure-detection-and-mask.md).
 const handlePlatformRoute = createPlatformRouteHandler({

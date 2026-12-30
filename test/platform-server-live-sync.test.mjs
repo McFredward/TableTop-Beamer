@@ -14,6 +14,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { EXTENSION_CATALOG } from "../src/server/extension-catalog.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -696,7 +697,8 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.ok(storeCheck.detailHighlightCount >= 4, "Nemesis Detail View must list add-on highlights");
       assert.equal(storeCheck.detailBoardCount, 4, "Nemesis Detail View must list all 4 included boards");
       assert.equal(storeCheck.returnedToGrid, true, "Back button in Detail View must return cleanly to Store grid");
-      assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.3", "v1.0.6"], "Store tiles must show clean semantic versions");
+      const expectedVersions = EXTENSION_CATALOG.map(entry => `v${entry.version}`);
+      assert.deepEqual(storeCheck.versions, expectedVersions, "Store tiles must show clean semantic versions matching EXTENSION_CATALOG");
       for (const ratio of storeCheck.thumbRatios) {
         assert.ok(Math.abs(ratio - 1.6) < 0.12, `Tile thumbnail must maintain 16:10 aspect ratio (~1.6), got ${ratio}`);
       }

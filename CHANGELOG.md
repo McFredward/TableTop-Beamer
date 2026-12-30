@@ -10,6 +10,29 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.5.0] — 2026-12-30
+
+### Added
+
+- **Full-Viewport Add-on Store & Library.** Replaced the old Add-ons sidebar with a dedicated full-screen **Add-on Store** modal featuring artwork tiles, favorites, category/AI filters, sorting, a click-to-open **Detail View** with highlights and included boards, AI / local-model badges, and an **Add Custom** tab for GitHub URLs and local Git folders.
+- **Modular Standalone Official Add-ons.** Extracted **Frostpunk** (`McFredward/tt-beamer-addon-frostpunk` `v1.0.0`), **Nemesis & Nemesis Lockdown** (`McFredward/tt-beamer-addon-nemesis` `v1.0.4`, with ONNX camera weights hosted directly on the add-on's GitHub Releases), and **Wargame / RPG** (`McFredward/tt-beamer-addon-wargame` `v1.0.7`) into fully self-contained add-on repositories so the core app ships with zero hardcoded boards and zero bundled ~133 MB game media in `resources/`.
+- **Add-on SDK `v1.2.0` / `v1.3.0` enhancements (`docs/addon-sdk.md`):**
+  - `board.disableBuiltinRoomClick`: Disables built-in Dashboard room-click animations on `[data-room-id]` polygons so `sdk.surface.onTap(...)` has exclusive control without firing classic room FX.
+  - Firefox-safe `sdk.surface.refresh({ reloadImage: true })`: Preserves the `_ttb_r` cache-buster across subsequent board refreshes so Firefox never reverts to a cached image.
+  - Native add-on board animations (coded, GIF, MP4, WebM, audio served from `/extensions/<id>/`), multi-board SDK descriptors (`boards: [...]`), `cameraModels` registration, `cameraEffects` top-bar switch, `bootModules` / `outputBootModules`, `onUninstall` weight cleanup hooks, and board-scoped **Settings → AI** panels with a top-right board switcher.
+
+### Changed
+
+- **Clean 0-board empty state & slim Core repository.** Core now starts cleanly with zero installed add-ons, hides orphaned add-on board overrides cleanly, removes all ~133 MB of legacy game media from `resources/` and `config/camera-model-adapters/`, and deletes add-on model weights on uninstall while preserving user settings and projector alignment profiles.
+- **Wargame Battlemap Discovery.** Replaced the broken Reddit API/OAuth flow with direct browser shortcuts to `r/battlemaps` and `r/animatedbattlemaps` (drag & drop or paste image URL straight into the Library) alongside working open sources (**Dyson Logos**, **Dice Grimorium**, **Lemmy Battlemaps**, and custom JSON / GitHub catalogs).
+
+### Fixed
+
+- **Server performance & startup stability.** Fixed a 1 MB/s SSR state-polling / board-clone leak introduced during the add-on migration, resolved a `BOARD_STORAGE_DIR` / `configuredBoardCache` startup TDZ error that prevented restoring `runtime-platform-state.json` on restart, unified Nemesis Light Flicker across Boards A/B, and restored default `Outside Space` hydration on hot-install.
+- **AI Settings switches & Add-on update checks.** Coalesced concurrent CLI provider probes, fixed a `window.TT_BEAMER_XENO_AI` overwrite that broke `live-hello` syncing, invalidated `configuredBoardCache` on board profile writes so all AI toggle switches save immediately, and added semantic version comparison so add-on update prompts never propose a downgrade.
+
+---
+
 ## [2.4.0] — 2026-12-30
 
 ### Added
