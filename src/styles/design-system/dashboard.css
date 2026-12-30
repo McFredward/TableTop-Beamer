@@ -8785,20 +8785,21 @@ body[data-addon-custom-stage="1"].align-mode-active #addon-stage-host {
   display: none !important;
 }
 
-body[data-addon-active="1"] #quick-mode-panel,
-body[data-addon-active="1"] #room-animation-panel,
-body[data-addon-active="1"] #inside-global-panel,
-body[data-addon-active="1"] #outside-global-panel,
-body[data-addon-active="1"] #running-overview-panel,
-body[data-addon-active="1"] #dashboard-modular-tools-dock,
-body[data-addon-active="1"] #xeno-ai-dashboard-panel,
-body[data-addon-active="1"] #cluster-pads,
-body[data-addon-active="1"] #mobile-zone-switch,
-body[data-addon-active="1"] #dashboard-platform-tools-button,
-body[data-addon-active="1"] #dashboard-platform-tools,
-body[data-addon-active="1"] #camera-automation-switch,
-body[data-addon-active="1"] #platform-live-camera-switch,
-body[data-addon-active="1"] #camera-model-progress {
+body[data-addon-active="1"][data-addon-hide-classic="1"] #quick-mode-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #room-animation-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #inside-global-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #outside-global-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #running-overview-panel,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #cluster-pads,
+body[data-addon-active="1"][data-addon-hide-classic="1"] #mobile-zone-switch,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #dashboard-modular-tools-dock,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #dashboard-platform-tools-button,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #dashboard-platform-tools,
+body[data-addon-active="1"][data-addon-hide-wargame="1"] #platform-live-camera-switch,
+body[data-addon-active="1"][data-addon-hide-xeno="1"] #xeno-ai-dashboard-panel,
+body[data-addon-active="1"][data-addon-hide-camera-fx="1"] #camera-automation-switch,
+body[data-addon-active="1"][data-addon-hide-camera-fx="1"] #camera-model-progress,
+body[data-addon-hide-room-labels="1"] .room-zone-label {
   display: none !important;
 }
 
@@ -8946,6 +8947,34 @@ body[data-addon-active="1"] #camera-model-progress {
 .ttb-addon-row > select {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.ttb-addon-toggle-btn {
+  transition: background-color var(--rd-t-quick), border-color var(--rd-t-quick), color var(--rd-t-quick);
+}
+
+.ttb-addon-toggle-btn[aria-pressed="true"] {
+  border-color: var(--ttb-toggle-color, var(--c-accent));
+  background: color-mix(in srgb, var(--ttb-toggle-color, var(--c-accent)) 18%, var(--c-surface-2));
+  color: var(--c-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ttb-toggle-color, var(--c-accent)) 35%, transparent);
+}
+
+.ttb-addon-file-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ttb-addon-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .ttb-addon-field {

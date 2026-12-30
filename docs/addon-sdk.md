@@ -128,7 +128,7 @@ extensions/
 
 ---
 
-## 3. Server SDK (`src/server/addon-sdk.mjs`)
+## 3. Server SDK (`src/server/addon-sdk.mjs` — v1.1.0)
 
 ```js
 import path from "node:path";
@@ -136,6 +136,10 @@ import { fileURLToPath } from "node:url";
 import {
   defineAddon,
   createStaticAssetHandler,
+  createSseHub,
+  readJsonBody,
+  readRawBody,
+  sendJson,
   isLocalRequest,
 } from "../../src/server/addon-sdk.mjs";
 
@@ -154,32 +158,61 @@ export default defineAddon({
   board: {
     id: "my-game",
     name: "My Game",
-    subtitle: "Card / Board Companion",
+    subtitle: "Printed Board or Table Companion",
     aspectRatio: [16, 9],
+    calibrationMode: "table", // "table" (full table) or "board" (printed board)
+    hasCustomStage: true,     // false to draw onto TableTop Beamer's calibrated board canvas!
     disabledSettingsTabs: ["rooms", "areas", "objects", "animations"],
-    hasCustomStage: true,
     projectionManagedByAddon: true,
   },
   dashboardModule: `${BASE}addon-client.js`,
   outputModule: `${BASE}output.js`,
+  async init(hostApi) {
+    // Persistent sandboxed storage in extensions/my-game-data/
+    const saved = await hostApi.storage.readJson("state.json", { round: 1 });
+    // Read/mutate board state from init() or handleRequest() too:
+    // const boardCtx = hostApi.board("my-game");
+  },
   async handleAction(action, payload, ctx) {
+    if (action === "nextRound") {
+      const round = (Number(ctx.getBoardState().round) || 1) + 1;
+      ctx.patchBoardState({ round });
+      return { round };
+    }
     return { ok: true };
   },
   async handleRequest(req, res, hostApi) {
     const pathname = new URL(req.url, "http://localhost").pathname;
-    if (pathname.startsWith(`${BASE}api/`)) {
-      if (!isLocalRequest(req)) {
-        req.resume();
-        res.writeHead(403).end("local only");
-        return;
-      }
-      // handle add-on API ...
+    if (pathname === `${BASE}api/upload-board` && req.method === "POST") {
+      if (!isLocalRequest(req)) return sendJson(res, 403, { error: "local only" });
+      const buf = await readRawBody(req, { maxBytes: 15 * 1024 * 1024 });
+      await hostApi.storage.writeFile("board.png", buf);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === `${BASE}api/board.png` && req.method === "GET") {
+      const buf = await hostApi.storage.readFile("board.png");
+      if (!buf) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
+      res.end(buf);
       return;
     }
     return servePage(req, res);
   },
 });
 ```
+
+### Server SDK Utilities & `hostApi` (v1.1.0)
+
+| Export / `hostApi` Member | Purpose |
+| --- | --- |
+| `hostApi.storage` (`createAddonStorage`) | Atomic, traversal-safe persistence inside `extensions/<id>-data/` (preserved across updates & uninstalls): `readJson(name, fallback)`, `writeJson(name, data)`, `readFile(name)`, `writeFile(name, buf)`, `deleteFile(name)`, `exists(name)`, `listFiles(subDir)`, `resolvePath(name)` |
+| `hostApi.board(boardId)` | Full board state/overlay context (`getBoard`, `getSnapshot`, `getBoardState`, `patchBoardState`, `setHighlights`, `spawnStamp`, `clearStamps`, `setLayerPreset`, `setObjectState`, `getOcclusionMasks`, `getTrackedMarkers`, `checkLineOfSight`) usable from `init()` and `handleRequest()` (not only `handleAction()`) |
+| `hostApi.ai.prompt(opts)` | Shared 6-provider LLM / Vision call (Google Antigravity, Claude Code, Codex, Anthropic, OpenAI, Gemini) |
+| `hostApi.speak(opts)` | Synthesize narration via TableTop Beamer's TTS engine |
+| `hostApi.getModelPath(modelId)` | Absolute path to a GitHub-Release-downloaded model file in `extensions/<id>-data/` |
+| `createStaticAssetHandler(opts)` | Safe static asset server with path-traversal protection and MIME types for HTML/JS/CSS/JSON/SVG/PNG/JPG/WEBP/GIF/MP3/WAV/OGG/M4A/MP4/WEBM/WASM/WOFF2/ONNX |
+| `createSseHub({ heartbeatMs, maxClients })` | Reusable Server-Sent Events hub (`subscribe(req, res, opts)`, `broadcast(event, data)`, `clientCount()`, `closeAll()`) |
+| `readRawBody(req, { maxBytes })` / `readJsonBody(req, { maxBytes })` / `sendJson(res, status, data)` | Safe size-bounded HTTP request/response helpers (throws `statusCode: 413` on overflow, `400` on invalid JSON) |
 
 ### `board` Descriptor Options
 
@@ -189,20 +222,25 @@ export default defineAddon({
 | `name` | `id` | Display name in **Boards** dropdown and topbar |
 | `subtitle` | `""` | Optional short subtitle |
 | `aspectRatio` | `[16, 9]` | Default stage aspect ratio |
+| `imageSrc` | built-in SVG placeholder | Custom board artwork URL under `/extensions/<id>/...` (including dynamic routes serving user-uploaded board scans from `hostApi.storage`) or `data:image/svg+xml;...` |
+| `imageWidth` / `imageHeight` | derived from `aspectRatio` | Reference canvas dimensions for the board |
+| `rooms` | `[]` | Optional array of named polygon/hex zones (`{ id, name, polygon: [[x, y], ...], x, y, radius, meta }`, normalized `[0..1]`). Enables printed-board tap hit-testing (`sdk.surface.onTap`), room animations, and default full-board `playAreas` |
+| `clusters` | `[]` | Optional array of room groups (`{ clusterId, name, roomIds }`) |
+| `hideRoomLabels` | `false` | Set `true` for dense hex/grid printed boards (e.g. Mr. Jack, Catan) to hide SVG room text labels while keeping room polygons & hit-testing active |
 | `camera` | `{ mode: "highres", highRes: true, fps: 2, liveFpsControl: false }` | Preferred `/output/` camera capture mode while this board is active. Set `{ mode: "live", highRes: false, fps: 10, liveFpsControl: true }` for smooth live video (matching Wargame / RPG; `2 fps` automatically switches to full 4K, and **Auto calibrate** always uses 4K) |
 | `calibrationMode` | `"table"` | `"table"` makes **Calibrate** and **Auto calibrate** calibrate the full physical table surface (like Wargame / RPG); `"board"` uses printed-board calibration |
-| `disabledSettingsTabs` | `["rooms", "areas", "objects", "animations"]` | Settings subtabs disabled while this board is active |
-| `hasCustomStage` | `true` | Whether `mount(sdk)` renders into `sdk.stageHost` |
-| `hideClassicBoardPanels` | `true` | Hides Nemesis/printed-board room/animation panels |
-| `hideWargameDock` | `true` | Hides Wargame / RPG dock |
+| `disabledSettingsTabs` | `["rooms", "areas", "objects", "animations"]` | Settings subtabs disabled while this board is active (pass `[]` for hybrid games that also use TableTop Beamer's built-in room/animation editors) |
+| `hasCustomStage` | `true` | `true`: add-on mounts its own stage view into `sdk.stageHost`. `false`: keeps TableTop Beamer's native calibrated board stage (`#stage` + `#board-image` + `#fx-canvas`) so add-ons draw procedural overlays via `sdk.canvas.registerOverlay(...)` and handle board clicks via `sdk.surface.onTap(...)` |
+| `hideClassicBoardPanels` | `true` | Hides Nemesis/printed-board room & animation panels; set `false` for hybrid add-ons that combine custom controls with built-in TT-Beamer room/global animations |
+| `hideWargameDock` | `true` | Hides Wargame / RPG tools dock; set `false` for wargame companions that extend the dock |
 | `hideXenoAiPanel` | `true` | Hides Nemesis AI Intruder panel |
 | `hideCameraEffectsSwitch` | `true` | Hides Nemesis piece-recognition switch |
-| `showPlatformFeatures` | `false` | Keeps `#platform-settings-panel` hidden under Settings -> Board |
+| `showPlatformFeatures` | `false` | Set `true` to enable TableTop Beamer's modular tabletop tools (`physicalScale`, `measuringTools`, `layers`, `tableHud`) on this add-on board |
 | `projectionManagedByAddon` | `false` | Signals that `/ssr` output is driven by `outputModule` |
 
 ---
 
-## 4. Client SDK (`src/app/lib/addon-sdk.js`)
+## 4. Client SDK (`src/app/lib/addon-sdk.js` — v1.1.0)
 
 Your `dashboardModule` exports `async function mount(sdk)` and returns a cleanup function (or uses `sdk.onCleanup(...)`).
 
@@ -254,6 +292,51 @@ export async function mount(sdk) {
   };
 }
 ```
+
+### Printed-Board Companions (`hasCustomStage: false`, Canvas Overlays, Tap & Synced State)
+
+For printed tabletop board games with custom rules, turn trackers, tap-on-hex interactions, and procedural 2D effects projected onto the physical board (such as *Mr. Jack*, *Pandemic*, *Gloomhaven*, or *Catan*):
+
+1. Set `board: { hasCustomStage: false, calibrationMode: "board", hideRoomLabels: true, imageSrc: "/extensions/my-game/api/board.png", rooms: [...] }`.
+2. In `dashboardModule`, subscribe to synchronized state (`sdk.state.onChange`), render controls in `sdk.dashboardHost`, handle clicks on the board via `sdk.surface.onTap(...)`, and draw onto the calibrated board canvas via `sdk.canvas.registerOverlay(drawFn)`.
+3. In `outputModule`, subscribe to `sdk.state.onChange` and call `sdk.canvas.registerOverlay(drawFn)` (sharing the exact same renderer ES module!) — TableTop Beamer automatically warps your 2D canvas output through the saved projector calibration mesh on `/ssr`!
+
+```js
+// Shared procedural canvas overlay (works identically in dashboardModule AND outputModule!)
+sdk.canvas.registerOverlay((ctx, { width, height, now, output, alignMode, board }) => {
+  if (alignMode) return;
+  const st = sdk.state.getBoardState();
+  // Draw hex glows, gaslight flames, paths, or markers in [0..width] x [0..height]
+});
+
+// Tap-on-board / tap-on-hex interaction on the Dashboard (ignores drags & align mode)
+sdk.surface.onTap(async ({ x, y, room, roomId }) => {
+  if (!roomId) return;
+  await sdk.invokeAction("selectHex", { hexId: roomId, x, y });
+});
+
+// Optional: let players upload their own copyrighted board photo (saved via hostApi.storage)
+const upload = sdk.ui.createFileUploadButton("Upload board photo", {
+  accept: "image/*",
+  onFile: async (file) => {
+    await sdk.apiFetch("api/upload-board", { method: "POST", body: await file.arrayBuffer() });
+    await sdk.surface.refresh({ reloadImage: true });
+  },
+});
+```
+
+### Complete Client SDK Namespace Reference (v1.1.0)
+
+| Namespace / Method | Description |
+| --- | --- |
+| `sdk.invokeAction(action, payload)` | Calls `POST /api/platform/extensions/<id>/action`, automatically feeds returned `snapshot` into TableTop Beamer's live state, and returns `{ ok, result, snapshot }` |
+| `sdk.state` | Synchronized board state across Dashboard, LAN phones/tablets, and `/ssr`: `get()`, `getBoardState()`, `refresh()`, `patch(patch, { reset })`, `onChange((snapshot, boardState) => ...)` (auto-cleaned on unmount) |
+| `sdk.canvas` | `registerOverlay(drawFn, { zIndex })` draws onto TableTop Beamer's calibrated, mesh-warped board canvas (`#fx-canvas`) on both Dashboard and `/ssr`; `registerHud(drawHudFn, { zIndex })` composites an unwarped `/ssr` projector HUD (e.g. turn banner / edge markers) into the single output canvas |
+| `sdk.surface` | `getDefinition()` (live board definition with `rooms` & `clusters`), `hitTestRoom(x, y)` (normalized `[0..1]` polygon hit-test), `onTap(handler, { slopPx })` (ignores pan/drag & align mode), `refresh({ reloadImage })` (reloads board catalog and cache-busts `#board-image`) |
+| `sdk.audio` | `play(relOrUrl, { volume, loop })` (auto-stopped on unmount), `stopAll()`, `speak(text, { language, voiceModel, fallbackBrowser })` (uses `POST /api/platform/tts/speak` with browser `speechSynthesis` fallback) |
+| `sdk.animations` | `ping({ x, y, color, label })` (3s pulsing spotlight on Dashboard + Projector), `setHighlights(list, { append })`, `clearHighlights()`, `clearAll()` |
+| `sdk.events` | `subscribe(relPath, handlers)` opens a scoped `EventSource` under `/extensions/<id>/`, auto-parses JSON payloads, and closes cleanly on unmount |
+| `sdk.ui` | Native Obsidian primitives: `createCard`, `createDrawer`, `createButton`, `createToggleButton` (`aria-pressed` + color accent), `createFileUploadButton`, `createBadge`, `createRow`, `createField`, `createStatus` |
 
 ### `sdk.camera` Reference
 

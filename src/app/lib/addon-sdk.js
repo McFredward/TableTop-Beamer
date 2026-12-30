@@ -1,7 +1,8 @@
-// TableTop Beamer Client Add-on SDK (v1.0.0)
+// TableTop Beamer Client Add-on SDK (v1.1.0)
 // Provides Obsidian design-system UI primitives, scoped stylesheet management,
-// theme synchronization, and lifecycle helpers for add-ons mounted natively
-// inside TableTop Beamer's Dashboard, Stage, Settings, and /ssr Output.
+// board-canvas overlay & projector HUD hooks, synchronized boardState & actions,
+// board tap hit-testing, audio/TTS, SSE subscriptions, camera, and AI helpers
+// for add-ons mounted natively inside Dashboard, Stage, Settings, and /ssr.
 
 import {
   buildBoardToCameraMapper,
@@ -9,7 +10,134 @@ import {
   warpRgbaWithLut,
 } from "../runtime/vision/live-table-camera.js";
 
-export const ADDON_SDK_VERSION = "1.0.0";
+export const ADDON_SDK_VERSION = "1.1.0";
+
+/**
+ * Shared canvas overlay & /ssr HUD registry consumed by `runtime-draw-loop.js`.
+ * Allows printed-board & hybrid add-ons to draw directly onto TableTop Beamer's
+ * calibrated, mesh-warped board canvas (and optional unwarped /ssr projector HUD)
+ * without replacing the stage.
+ */
+export function ensureAddonCanvasRegistry() {
+  const root = typeof window !== "undefined" ? window : globalThis;
+  if (root.TT_BEAMER_ADDON_CANVAS) return root.TT_BEAMER_ADDON_CANVAS;
+
+  const overlays = new Set();
+  const huds = new Set();
+  let nextSeq = 1;
+
+  const sortEntries = (entries) => entries.sort((a, b) => (a.zIndex - b.zIndex) || (a.seq - b.seq));
+
+  const registry = {
+    registerOverlay(boardId, fn, { zIndex = 0 } = {}) {
+      if (typeof fn !== "function") return () => {};
+      const entry = {
+        boardId: String(boardId || "*"),
+        fn,
+        zIndex: Number.isFinite(Number(zIndex)) ? Number(zIndex) : 0,
+        seq: nextSeq++,
+        lastWarnAt: 0,
+      };
+      overlays.add(entry);
+      return () => { overlays.delete(entry); };
+    },
+    registerHud(boardId, fn, { zIndex = 0 } = {}) {
+      if (typeof fn !== "function") return () => {};
+      const entry = {
+        boardId: String(boardId || "*"),
+        fn,
+        zIndex: Number.isFinite(Number(zIndex)) ? Number(zIndex) : 0,
+        seq: nextSeq++,
+        lastWarnAt: 0,
+      };
+      huds.add(entry);
+      return () => { huds.delete(entry); };
+    },
+    drawOverlays(ctx, frame = {}) {
+      if (!ctx || overlays.size === 0) return false;
+      const targetId = String(frame.boardId || "");
+      const active = [];
+      for (const entry of overlays) {
+        if (entry.boardId === "*" || entry.boardId === targetId) active.push(entry);
+      }
+      if (active.length === 0) return false;
+      sortEntries(active);
+      let drewAny = false;
+      for (const entry of active) {
+        try {
+          ctx.save?.();
+          const res = entry.fn(ctx, frame);
+          if (res !== false) drewAny = true;
+        } catch (err) {
+          const now = Date.now();
+          if (now - entry.lastWarnAt > 5000) {
+            entry.lastWarnAt = now;
+            console.warn(`[addon-canvas] overlay error on '${entry.boardId}':`, err?.message || err);
+          }
+        } finally {
+          try { ctx.restore?.(); } catch {}
+        }
+      }
+      return drewAny;
+    },
+    hasActiveHud(boardId) {
+      if (huds.size === 0) return false;
+      const targetId = String(boardId || "");
+      for (const entry of huds) {
+        if (entry.boardId === "*" || entry.boardId === targetId) return true;
+      }
+      return false;
+    },
+    drawHud(frame = {}) {
+      if (!frame?.ctx || huds.size === 0) return false;
+      const targetId = String(frame.boardId || "");
+      const active = [];
+      for (const entry of huds) {
+        if (entry.boardId === "*" || entry.boardId === targetId) active.push(entry);
+      }
+      if (active.length === 0) return false;
+      sortEntries(active);
+      let drewAny = false;
+      for (const entry of active) {
+        try {
+          frame.ctx.save?.();
+          const res = entry.fn(frame.ctx, frame);
+          if (res !== false) drewAny = true;
+        } catch (err) {
+          const now = Date.now();
+          if (now - entry.lastWarnAt > 5000) {
+            entry.lastWarnAt = now;
+            console.warn(`[addon-canvas] HUD error on '${entry.boardId}':`, err?.message || err);
+          }
+        } finally {
+          try { frame.ctx.restore?.(); } catch {}
+        }
+      }
+      return drewAny;
+    },
+  };
+
+  root.TT_BEAMER_ADDON_CANVAS = registry;
+  return registry;
+}
+
+ensureAddonCanvasRegistry();
+
+function pointInNormPolygon(x, y, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = Number(poly[i]?.[0]);
+    const yi = Number(poly[i]?.[1]);
+    const xj = Number(poly[j]?.[0]);
+    const yj = Number(poly[j]?.[1]);
+    if (!Number.isFinite(xi) || !Number.isFinite(yi) || !Number.isFinite(xj) || !Number.isFinite(yj)) continue;
+    const intersect = ((yi > y) !== (yj > y))
+      && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-12) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
 
 /**
  * Returns the active Obsidian theme ("dark" | "light").
@@ -168,6 +296,76 @@ export function createField(labelText, control, { hint = "", className = "" } = 
 }
 
 /**
+ * Create a toggle / state-pill button (`aria-pressed` + optional color accent).
+ */
+export function createToggleButton(label, {
+  pressed = false,
+  color = "",
+  onClick = null,
+  ariaLabel = "",
+  title = "",
+  className = "",
+  disabled = false,
+} = {}) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = className ? `rd-btn rd-btn-ghost ttb-addon-toggle-btn ${className}` : "rd-btn rd-btn-ghost ttb-addon-toggle-btn";
+  btn.textContent = label;
+  btn.disabled = Boolean(disabled);
+  btn.setAttribute("aria-pressed", String(Boolean(pressed)));
+  if (color) btn.style.setProperty("--ttb-toggle-color", color);
+  if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
+  if (title) btn.title = title;
+  btn.setPressed = (next) => {
+    btn.setAttribute("aria-pressed", String(Boolean(next)));
+  };
+  if (typeof onClick === "function") btn.addEventListener("click", onClick);
+  return btn;
+}
+
+/**
+ * Create a compact file-upload button wrapping a hidden `<input type="file">`.
+ * Ideal for user-provided copyrighted board scans or custom assets.
+ */
+export function createFileUploadButton(label, {
+  accept = "image/*",
+  variant = "ghost",
+  onFile = null,
+  className = "",
+  title = "",
+  disabled = false,
+} = {}) {
+  const wrap = document.createElement("span");
+  wrap.className = className ? `ttb-addon-file-wrap ${className}` : "ttb-addon-file-wrap";
+
+  const input = document.createElement("input");
+  input.type = "file";
+  input.className = "ttb-addon-file-input";
+  if (accept) input.accept = accept;
+  input.disabled = Boolean(disabled);
+
+  const button = createButton(label, {
+    variant,
+    title,
+    disabled,
+    onClick: () => {
+      if (!input.disabled) input.click();
+    },
+  });
+
+  input.addEventListener("change", () => {
+    const file = input.files?.[0] || null;
+    if (file && typeof onFile === "function") {
+      try { onFile(file, input); } catch {}
+    }
+    input.value = "";
+  });
+
+  wrap.append(button, input);
+  return { wrap, button, input };
+}
+
+/**
  * Create a live status line element.
  */
 export function createStatus(text = "") {
@@ -183,6 +381,8 @@ export const ui = Object.freeze({
   createCard,
   createDrawer,
   createButton,
+  createToggleButton,
+  createFileUploadButton,
   createBadge,
   createRow,
   createField,
@@ -648,6 +848,7 @@ export function createAddonClientContext({
   registerAiProviderSlot = null,
   localClient = false,
   onSwitchBoard = null,
+  onRefreshBoard = null,
 } = {}) {
   const abortController = new AbortController();
   const cleanups = [];
@@ -1126,6 +1327,391 @@ export function createAddonClientContext({
     testConnection: testAiConnection,
   });
 
+  // ── Synchronized Board State & Action Dispatch (SDK v1.1.0) ────────────────
+  let cachedSnapshot = null;
+
+  function pushSnapshotToRuntime(nextSnapshot) {
+    if (!nextSnapshot || typeof nextSnapshot !== "object") return;
+    if (!boardId || !nextSnapshot.boardId || nextSnapshot.boardId === boardId) {
+      cachedSnapshot = nextSnapshot;
+    }
+    if (typeof window !== "undefined") {
+      try { window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot?.(nextSnapshot); } catch {}
+      try { window.TT_BEAMER_PLATFORM_HUD?.setSnapshot?.(nextSnapshot); } catch {}
+    }
+  }
+
+  function getSnapshot() {
+    if (typeof window !== "undefined") {
+      const live = window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.() || null;
+      if (live && (!boardId || !live.boardId || live.boardId === boardId)) {
+        cachedSnapshot = live;
+        return live;
+      }
+    }
+    return cachedSnapshot;
+  }
+
+  async function refreshState() {
+    try {
+      const q = boardId ? `?boardId=${encodeURIComponent(boardId)}` : "";
+      const res = await fetch(`/api/platform/state${q}`, {
+        cache: "no-store",
+        signal: abortController.signal,
+      });
+      if (!res.ok) return getSnapshot();
+      const data = await res.json().catch(() => null);
+      const snap = data?.snapshot || null;
+      if (snap) pushSnapshotToRuntime(snap);
+      return snap || getSnapshot();
+    } catch {
+      return getSnapshot();
+    }
+  }
+
+  async function patchBoardState(patch, { reset = false } = {}) {
+    const res = await fetch("/api/platform/state", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId, patch: patch && typeof patch === "object" ? patch : {}, reset: Boolean(reset) }),
+      signal: abortController.signal,
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (data?.snapshot) pushSnapshotToRuntime(data.snapshot);
+    return {
+      ok: Boolean(res.ok && data?.ok !== false),
+      boardState: data?.boardState || data?.snapshot?.boardState || {},
+      snapshot: data?.snapshot || getSnapshot(),
+      ...(data?.error ? { error: data.error } : {}),
+    };
+  }
+
+  async function invokeAction(action, payload = {}) {
+    const res = await fetch(`/api/platform/extensions/${encodeURIComponent(addonId)}/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId, action, payload }),
+      signal: abortController.signal,
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (data?.snapshot) pushSnapshotToRuntime(data.snapshot);
+    return {
+      ok: Boolean(res.ok && data?.ok !== false),
+      result: data?.result ?? null,
+      snapshot: data?.snapshot || getSnapshot(),
+      ...(data?.error ? { error: data.error } : {}),
+    };
+  }
+
+  function onStateChange(callback) {
+    if (typeof callback !== "function") return () => {};
+    let active = true;
+    const emit = (snap) => {
+      if (!active || disposed || !snap) return;
+      if (boardId && snap.boardId && snap.boardId !== boardId) return;
+      cachedSnapshot = snap;
+      try { callback(snap, snap.boardState || {}); } catch {}
+    };
+    const handler = (event) => emit(event?.detail ?? null);
+    if (typeof window !== "undefined") {
+      window.addEventListener("ttb:platform-snapshot", handler);
+    }
+    const existing = getSnapshot();
+    if (existing) emit(existing);
+    else void refreshState().then((snap) => { if (snap) emit(snap); });
+
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("ttb:platform-snapshot", handler);
+      }
+    };
+    onCleanup(stop);
+    return stop;
+  }
+
+  const stateApi = Object.freeze({
+    get: getSnapshot,
+    getBoardState: () => getSnapshot()?.boardState || {},
+    refresh: refreshState,
+    patch: patchBoardState,
+    onChange: onStateChange,
+  });
+
+  // ── Calibrated Board Canvas Overlay & /ssr Projector HUD (SDK v1.1.0) ─────
+  const canvasRegistry = ensureAddonCanvasRegistry();
+  const canvas = Object.freeze({
+    registerOverlay(drawFn, opts = {}) {
+      const targetBoardId = boardId || "*";
+      const unreg = canvasRegistry.registerOverlay(targetBoardId, drawFn, opts);
+      onCleanup(unreg);
+      return unreg;
+    },
+    registerHud(drawHudFn, opts = {}) {
+      const targetBoardId = boardId || "*";
+      const unreg = canvasRegistry.registerHud(targetBoardId, drawHudFn, opts);
+      onCleanup(unreg);
+      return unreg;
+    },
+  });
+
+  // ── Printed-Board Surface, Tap Hit-Testing & Artwork Refresh (SDK v1.1.0) ─
+  function getBoardDefinition() {
+    if (typeof window !== "undefined") {
+      const active = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || null;
+      if (active && (!boardId || active.id === boardId)) return active;
+    }
+    return board;
+  }
+
+  function hitTestRoom(x, y) {
+    const def = getBoardDefinition();
+    const rooms = Array.isArray(def?.rooms) ? def.rooms : [];
+    const matches = [];
+    for (const room of rooms) {
+      const poly = Array.isArray(room?.polygon) && room.polygon.length >= 3
+        ? room.polygon
+        : (Array.isArray(room?.points) && room.points.length >= 3 ? room.points : null);
+      if (poly && pointInNormPolygon(x, y, poly)) {
+        matches.push(room);
+      }
+    }
+    return { room: matches[0] || null, rooms: matches };
+  }
+
+  async function refreshBoardSurface({ reloadImage = false } = {}) {
+    if (reloadImage && typeof document !== "undefined") {
+      const img = document.getElementById("board-image");
+      if (img) {
+        const rawSrc = img.getAttribute("src") || "";
+        if (rawSrc.startsWith(baseUrl) || rawSrc.startsWith("/")) {
+          const base = rawSrc.replace(/([?&])_ttb_r=\d+(&?)/g, (_, p1, p2) => (p2 ? p1 : "")).replace(/[?&]$/, "");
+          const sep = base.includes("?") ? "&" : "?";
+          img.src = `${base}${sep}_ttb_r=${Date.now()}`;
+        }
+      }
+    }
+    if (typeof onRefreshBoard === "function") {
+      await onRefreshBoard();
+    }
+  }
+
+  function onSurfaceTap(handler, { slopPx = 8, dashboardOnly = true } = {}) {
+    if (typeof handler !== "function" || typeof document === "undefined") return () => {};
+    if (dashboardOnly && document.body?.dataset?.outputRole === "final-output") return () => {};
+    const stageEl = document.getElementById("stage");
+    if (!stageEl) return () => {};
+
+    let down = null;
+    const onPointerDown = (event) => {
+      if (disposed || event.button !== 0) return;
+      if (isCalibrationOrAlignActive()) return;
+      if (event.target?.closest?.("button, input, select, textarea, a, [data-addon-no-tap]")) return;
+      down = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    };
+    const onPointerUp = (event) => {
+      if (!down || disposed || event.pointerId !== down.pointerId) return;
+      const dx = event.clientX - down.x;
+      const dy = event.clientY - down.y;
+      down = null;
+      if (Math.hypot(dx, dy) > slopPx) return;
+      if (isCalibrationOrAlignActive()) return;
+      const refEl = document.getElementById("fx-canvas") || document.getElementById("board-image") || stageEl;
+      const rect = refEl.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const x = (event.clientX - rect.left) / rect.width;
+      const y = (event.clientY - rect.top) / rect.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      const hit = hitTestRoom(x, y);
+      try {
+        handler({
+          x,
+          y,
+          room: hit.room,
+          roomId: hit.room?.id || null,
+          rooms: hit.rooms,
+          event,
+        });
+      } catch (err) {
+        console.warn(`[addon-sdk:${addonId}] onTap handler error:`, err?.message || err);
+      }
+    };
+    const onPointerCancel = () => { down = null; };
+
+    stageEl.addEventListener("pointerdown", onPointerDown);
+    stageEl.addEventListener("pointerup", onPointerUp);
+    stageEl.addEventListener("pointercancel", onPointerCancel);
+    const stop = () => {
+      stageEl.removeEventListener("pointerdown", onPointerDown);
+      stageEl.removeEventListener("pointerup", onPointerUp);
+      stageEl.removeEventListener("pointercancel", onPointerCancel);
+    };
+    onCleanup(stop);
+    return stop;
+  }
+
+  const surface = Object.freeze({
+    getDefinition: getBoardDefinition,
+    hitTestRoom,
+    refresh: refreshBoardSurface,
+    onTap: onSurfaceTap,
+  });
+
+  // ── Audio & Speech / Narrator Helper (SDK v1.1.0) ─────────────────────────
+  const activeAudioNodes = new Set();
+
+  function stopAllAudio() {
+    for (const el of activeAudioNodes) {
+      try {
+        el.pause();
+        el.currentTime = 0;
+      } catch {}
+    }
+    activeAudioNodes.clear();
+  }
+  onCleanup(stopAllAudio);
+
+  function playAudio(urlOrRel, { volume = 1, loop = false } = {}) {
+    if (typeof Audio === "undefined") {
+      return { audio: null, stop() {} };
+    }
+    const raw = String(urlOrRel || "").trim();
+    const resolved = raw.startsWith("/") || raw.startsWith("data:") || raw.startsWith("blob:")
+      ? raw
+      : `${baseUrl}${raw.replace(/^\/+/, "")}`;
+    const el = new Audio(resolved);
+    el.volume = Math.max(0, Math.min(1, Number(volume) || 1));
+    el.loop = Boolean(loop);
+    activeAudioNodes.add(el);
+    const stop = () => {
+      activeAudioNodes.delete(el);
+      try { el.pause(); el.currentTime = 0; } catch {}
+    };
+    el.addEventListener("ended", () => {
+      if (!el.loop) activeAudioNodes.delete(el);
+    });
+    void el.play().catch(() => {});
+    return { audio: el, stop };
+  }
+
+  async function speakText(text, {
+    language = null,
+    voiceModel = null,
+    voiceProfile = null,
+    fallbackBrowser = true,
+  } = {}) {
+    const clean = String(text || "").trim().slice(0, 600);
+    if (!clean) return { ok: false, synthesized: false };
+    try {
+      const res = await fetch("/api/platform/tts/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: clean, language, voiceModel, voiceProfile }),
+        signal: abortController.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.synthesized) {
+        if (typeof data.audioUrl === "string" && data.audioUrl) {
+          playAudio(data.audioUrl);
+        } else if (typeof data.audioBase64 === "string" && data.audioBase64) {
+          playAudio(`data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`);
+        }
+        return data;
+      }
+    } catch {
+      // Fall through to browser speechSynthesis if allowed
+    }
+    if (fallbackBrowser && typeof window !== "undefined" && window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
+      try {
+        const utter = new SpeechSynthesisUtterance(clean);
+        if (language) utter.lang = language;
+        window.speechSynthesis.speak(utter);
+        return { ok: true, text: clean, synthesized: true, backend: "browser" };
+      } catch {}
+    }
+    return { ok: false, text: clean, synthesized: false };
+  }
+
+  const audio = Object.freeze({
+    play: playAudio,
+    stopAll: stopAllAudio,
+    speak: speakText,
+  });
+
+  // ── Built-in Animations, Spotlight Pings & Highlights (SDK v1.1.0) ────────
+  const animations = Object.freeze({
+    async ping({ x = 0.5, y = 0.5, color = "#38bdf8", label = "" } = {}) {
+      const res = await fetch("/api/platform/tools/ping", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ boardId, position: [Number(x) || 0.5, Number(y) || 0.5], color, label }),
+        signal: abortController.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.snapshot) pushSnapshotToRuntime(data.snapshot);
+      return data;
+    },
+    async setHighlights(highlights = [], { append = false } = {}) {
+      const res = await fetch("/api/platform/tools/highlights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ boardId, highlights: Array.isArray(highlights) ? highlights : [], append: Boolean(append) }),
+        signal: abortController.signal,
+      });
+      return await res.json().catch(() => ({ ok: false }));
+    },
+    async clearHighlights() {
+      return this.setHighlights([], { append: false });
+    },
+    clearAll() {
+      if (typeof window !== "undefined" && typeof window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.executeClearAll === "function") {
+        window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS.executeClearAll();
+        return true;
+      }
+      return false;
+    },
+  });
+
+  // ── Scoped Server-Sent Events (SSE) Helper (SDK v1.1.0) ───────────────────
+  const events = Object.freeze({
+    subscribe(relPath, handlers = {}) {
+      const clean = String(relPath || "").replace(/^\/+/, "");
+      const url = clean.startsWith(baseUrl) ? clean : `${baseUrl}${clean}`;
+      if (!url.startsWith(baseUrl) || url.includes("..")) {
+        throw new Error(`Add-on SSE path must live under '${baseUrl}': got '${url}'`);
+      }
+      if (typeof EventSource === "undefined") {
+        return { close() {}, eventSource: null };
+      }
+      const es = new EventSource(url);
+      const parseData = (raw) => {
+        if (typeof raw !== "string") return raw;
+        try { return JSON.parse(raw); } catch { return raw; }
+      };
+      const wrap = (fn) => (ev) => {
+        if (disposed) return;
+        try { fn(parseData(ev?.data), ev); } catch {}
+      };
+      if (typeof handlers === "function") {
+        es.onmessage = wrap(handlers);
+      } else if (handlers && typeof handlers === "object") {
+        for (const [evName, fn] of Object.entries(handlers)) {
+          if (typeof fn !== "function") continue;
+          if (evName === "open") es.onopen = (ev) => { if (!disposed) try { fn(ev); } catch {} };
+          else if (evName === "error") es.onerror = (ev) => { if (!disposed) try { fn(ev); } catch {} };
+          else if (evName === "message") es.onmessage = wrap(fn);
+          else es.addEventListener(evName, wrap(fn));
+        }
+      }
+      const close = () => {
+        try { es.close(); } catch {}
+      };
+      onCleanup(close);
+      return { close, eventSource: es };
+    },
+  });
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -1186,6 +1772,13 @@ export function createAddonClientContext({
     setTopbarSubtitle,
     setTopSwitch,
     apiFetch,
+    invokeAction,
+    state: stateApi,
+    canvas,
+    surface,
+    audio,
+    animations,
+    events,
     camera,
     ai,
     onCleanup,

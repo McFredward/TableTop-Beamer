@@ -1938,7 +1938,8 @@
       }
 
       const isFinalOutput = ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL;
-      window.TT_BEAMER_PLATFORM_OVERLAY?.drawBoardPlatformOverlays?.(c, ctx.getBoard(state.boardId), {
+      const activeBoard = ctx.getBoard(state.boardId);
+      window.TT_BEAMER_PLATFORM_OVERLAY?.drawBoardPlatformOverlays?.(c, activeBoard, {
         boardId: state.boardId,
         width: canvas.width,
         height: canvas.height,
@@ -1946,14 +1947,25 @@
         output: isFinalOutput,
       });
 
-      window.TT_BEAMER_XENO_HUD?.drawBoardHighlights?.(c, ctx.getBoard(state.boardId), {
+      window.TT_BEAMER_ADDON_CANVAS?.drawOverlays?.(c, {
+        boardId: state.boardId,
+        board: activeBoard,
+        width: canvas.width,
+        height: canvas.height,
+        now,
+        output: isFinalOutput,
+        alignMode: Boolean(state.alignMode),
+      });
+
+      window.TT_BEAMER_XENO_HUD?.drawBoardHighlights?.(c, activeBoard, {
         width: canvas.width,
         height: canvas.height,
         now,
       });
 
-      if (isFinalOutput && (window.TT_BEAMER_XENO_HUD?.isHudActive?.() || window.TT_BEAMER_PLATFORM_HUD?.isHudActive?.())) {
-        // Composite Xeno & Platform HUDs into the single off-DOM overlay canvas on /ssr
+      const hasAddonHud = Boolean(window.TT_BEAMER_ADDON_CANVAS?.hasActiveHud?.(state.boardId));
+      if (isFinalOutput && (window.TT_BEAMER_XENO_HUD?.isHudActive?.() || window.TT_BEAMER_PLATFORM_HUD?.isHudActive?.() || hasAddonHud)) {
+        // Composite Xeno, Platform & Add-on HUDs into the single off-DOM overlay canvas on /ssr
         // so Windows DirectComposition / TabCapture sees only one output canvas.
         const ow = window.innerWidth;
         const oh = window.innerHeight;
@@ -1970,7 +1982,7 @@
           targetContext: octx,
           targetWidth: ow,
           targetHeight: oh,
-          board: ctx.getBoard(state.boardId),
+          board: activeBoard,
         })) {
           paintedObjects = true;
           objectCanvasDirty = true;
@@ -1981,7 +1993,20 @@
           targetContext: octx,
           targetWidth: ow,
           targetHeight: oh,
-          board: ctx.getBoard(state.boardId),
+          board: activeBoard,
+        })) {
+          paintedObjects = true;
+          objectCanvasDirty = true;
+        }
+        if (octx && hasAddonHud && window.TT_BEAMER_ADDON_CANVAS.drawHud({
+          now,
+          output: true,
+          alignMode: Boolean(state.alignMode),
+          ctx: octx,
+          width: ow,
+          height: oh,
+          boardId: state.boardId,
+          board: activeBoard,
         })) {
           paintedObjects = true;
           objectCanvasDirty = true;

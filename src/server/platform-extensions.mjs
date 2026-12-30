@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import {
   ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
+  createAddonStorage,
   defineAddonBoard,
   defineAddonModels,
   defineAddonSettings,
@@ -144,6 +145,10 @@ export function createPlatformExtensionHost({
   }
 
   function buildHostApi(extensionId) {
+    const resolvedExtDir = extensionsDir || path.join(process.cwd(), "extensions");
+    const storage = /^[a-z0-9][a-z0-9-]{0,63}$/.test(extensionId)
+      ? createAddonStorage(extensionId, resolvedExtDir)
+      : null;
     const ai = {
       getStatus: () => aiTtsService?.getProviderStatus?.() ?? Promise.resolve({
         configured: false,
@@ -160,10 +165,16 @@ export function createPlatformExtensionHost({
       prompt: (req) => aiTtsService ? aiTtsService.promptAi(req) : Promise.resolve({ ok: false, error: "AI unavailable" }),
       testConnection: () => aiTtsService?.testConnection?.() ?? Promise.resolve({ ok: false, error: "AI unavailable" }),
     };
+    const board = (targetBoardId) => {
+      const bid = targetBoardId || extensions.get(extensionId)?.board?.id || extensionId;
+      return buildContext(bid, extensionId);
+    };
     return {
       sdkVersion: ADDON_SDK_VERSION,
       extensionId,
-      getDataDir: () => getAddonDataDir(extensionId, extensionsDir || path.join(process.cwd(), "extensions")),
+      storage,
+      board,
+      getDataDir: () => getAddonDataDir(extensionId, resolvedExtDir),
       getModelPath: (modelIdOrFileName) => {
         const record = extensions.get(extensionId);
         const match = Array.isArray(record?.models)
@@ -172,7 +183,7 @@ export function createPlatformExtensionHost({
         return resolveAddonModelPath(
           extensionId,
           match ? match.fileName : modelIdOrFileName,
-          extensionsDir || path.join(process.cwd(), "extensions"),
+          resolvedExtDir,
         );
       },
       getCameraSnapshot: () => getCameraFrame?.() ?? null,
@@ -190,6 +201,7 @@ export function createPlatformExtensionHost({
       extensionId,
       boardId,
       getBoard: () => getBoard?.(boardId) ?? null,
+      getSnapshot: () => platformService.getSnapshot?.(boardId) ?? null,
       getPlatformConfig: () => platformService.getPlatformConfig(boardId),
       getBoardState: () => platformService.getBoardState(boardId),
       patchBoardState: (patch, opts) => platformService.patchBoardState(boardId, patch, opts),
@@ -256,11 +268,12 @@ export function createPlatformExtensionHost({
       openPath,
       outputScript: outputModule,
       builtin: extension.builtin === true,
+      initPromise: null,
     };
     extensions.set(extension.id, record);
     if (record.init) {
       try {
-        void Promise.resolve(record.init(buildHostApi(record.id))).catch((err) => {
+        record.initPromise = Promise.resolve(record.init(buildHostApi(record.id))).catch((err) => {
           console.warn(`[platform-extensions] init failed for '${record.id}':`, err?.message || err);
         });
       } catch (err) {
@@ -365,6 +378,7 @@ export function createPlatformExtensionHost({
       err.statusCode = 404;
       throw err;
     }
+    if (ext.initPromise) await ext.initPromise;
     const ctx = buildContext(boardId, extensionId);
     return await ext.handleAction(action, payload ?? {}, ctx);
   }
@@ -386,6 +400,7 @@ export function createPlatformExtensionHost({
       return false;
     }
     try {
+      if (ext.initPromise) await ext.initPromise;
       await ext.handleRequest(req, res, buildHostApi(ext.id));
       return true;
     } catch (err) {
@@ -401,6 +416,7 @@ export function createPlatformExtensionHost({
   }
 
   return {
+    sdkVersion: ADDON_SDK_VERSION,
     register,
     unregister,
     discoverDirectory,
@@ -413,6 +429,7 @@ export function createPlatformExtensionHost({
     handleRequest,
     has: (id) => extensions.has(id),
     getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
+    speak: (opts) => aiTtsService ? aiTtsService.speak(opts) : Promise.resolve({ ok: false, synthesized: false }),
     getAiProviderStatus: () => aiTtsService?.getProviderStatus?.() ?? Promise.resolve({
       configured: false,
       ready: false,

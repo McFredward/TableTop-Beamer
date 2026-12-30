@@ -3735,6 +3735,11 @@ const api = {
       // Pre-warm WebGL2 FX Brush shaders quietly in idle slices so the first stroke NEVER stutters!
       prewarmRealisticShader();
     }
+    if (typeof window !== "undefined") {
+      try {
+        window.dispatchEvent(new CustomEvent("ttb:platform-snapshot", { detail: snapshot }));
+      } catch { /* ignore listener errors */ }
+    }
   },
   prewarmFxShader(effect = null) {
     prewarmRealisticShader(effect ? `brush:${effect}` : null);

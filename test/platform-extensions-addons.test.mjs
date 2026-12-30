@@ -9,13 +9,20 @@ import path from "node:path";
 import { create as createTar } from "tar";
 import { createPlatformExtensionHost } from "../src/server/platform-extensions.mjs";
 import {
+  ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
+  createAddonStorage,
+  createSseHub,
   createStaticAssetHandler,
   defineAddon,
   defineAddonBoard,
   isLocalRequest,
+  readJsonBody,
+  readRawBody,
+  sendJson,
   validateAddonManifest,
 } from "../src/server/addon-sdk.mjs";
+import { ensureAddonCanvasRegistry } from "../src/app/lib/addon-sdk.js";
 import { createGenericAiTtsService } from "../src/server/platform-extensions.mjs";
 import { createPlatformService } from "../src/server/platform-service.mjs";
 import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
@@ -2236,6 +2243,284 @@ test("local Git folder add-ons require a Git repo, support branch selection, tra
     assert.equal(reAdded.installed, true);
     assert.equal(host.has("in-place-dev"), true);
     assert.equal(readDisabledDeveloperAddonIds(localCatalogPath).includes("in-place-dev"), false);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("SDK v1.1.0 printed-board descriptor: rooms, clusters, dynamic imageSrc, hideRoomLabels, showPlatformFeatures, and validation", () => {
+  assert.equal(ADDON_SDK_VERSION, "1.1.0");
+
+  const hexPoly = [
+    [0.10, 0.20], [0.14, 0.18], [0.18, 0.20],
+    [0.18, 0.26], [0.14, 0.28], [0.10, 0.26],
+  ];
+  const manifest = defineAddon({
+    id: "london-detective",
+    name: "London Detective",
+    version: "1.0.0",
+    board: {
+      id: "london-detective",
+      name: "London Detective",
+      calibrationMode: "board",
+      hasCustomStage: false,
+      hideClassicBoardPanels: false,
+      hideRoomLabels: true,
+      showPlatformFeatures: true,
+      imageSrc: "/extensions/london-detective/api/board.png",
+      imageWidth: 2048,
+      imageHeight: 1536,
+      rooms: [
+        { id: "hex-a1", name: "Gaslight Square", polygon: hexPoly, x: 0.14, y: 0.23 },
+        { id: "hex-b1", name: "Canal Lock", x: 0.30, y: 0.25, radius: 0.04 },
+      ],
+      clusters: [
+        { clusterId: "east-end", name: "East End", roomIds: ["hex-a1", "hex-b1", "nonexistent"] },
+      ],
+    },
+    dashboardModule: "/extensions/london-detective/client/dashboard.js",
+    outputModule: "/extensions/london-detective/client/output.js",
+    handleAction: async () => ({ ok: true }),
+  });
+
+  assert.equal(manifest.sdkVersion, "1.1.0");
+  assert.equal(manifest.board.calibrationMode, "board");
+  assert.equal(manifest.board.hasCustomStage, false);
+  assert.equal(manifest.board.hideClassicBoardPanels, false);
+  assert.equal(manifest.board.hideRoomLabels, true);
+  assert.equal(manifest.board.showPlatformFeatures, true);
+  assert.equal(manifest.board.imageSrc, "/extensions/london-detective/api/board.png");
+  assert.equal(manifest.board.rooms.length, 2);
+  assert.equal(manifest.board.clusters.length, 1);
+  assert.deepEqual(manifest.board.clusters[0].roomIds, ["hex-a1", "hex-b1"]);
+
+  const virtual = buildVirtualAddonBoard(manifest);
+  assert.equal(virtual.metadata.imageSrc, "/extensions/london-detective/api/board.png");
+  assert.equal(virtual.metadata.imageWidth, 2048);
+  assert.equal(virtual.metadata.imageHeight, 1536);
+  assert.equal(virtual.roomCatalog.length, 2);
+  assert.deepEqual(virtual.roomCatalog[0].polygon, hexPoly);
+  assert.equal(virtual.roomClusters.length, 1);
+  assert.equal(virtual.playAreas.length, 1, "Boards declaring rooms must get a full-board default playArea");
+  assert.equal(virtual.platform.features.measuringTools, true, "showPlatformFeatures: true must enable modular tools");
+  assert.equal(virtual.platform.addon.board.hideRoomLabels, true);
+
+  // Reject escaping board.imageSrc outside /extensions/<id>/
+  const bad = validateAddonManifest({
+    id: "london-detective",
+    name: "London Detective",
+    version: "1.0.0",
+    board: { imageSrc: "/config/ai-credentials.local.json" },
+    handleAction: async () => ({}),
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some(e => e.includes("`board.imageSrc`")));
+});
+
+test("SDK v1.1.0 server primitives: createAddonStorage, readRawBody/readJsonBody/sendJson, createSseHub, and media MIME types", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-sdk11-server-"));
+  try {
+    // 1. Sandboxed atomic storage inside extensions/<id>-data/
+    const storage = createAddonStorage("my-game", tmp);
+    assert.deepEqual(await storage.readJson("missing.json", { round: 1 }), { round: 1 });
+    await storage.writeJson("saves/session.json", { round: 3, active: "holmes" });
+    assert.equal(await storage.exists("saves/session.json"), true);
+    assert.deepEqual(await storage.readJson("saves/session.json"), { round: 3, active: "holmes" });
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    await storage.writeFile("board.png", pngBytes);
+    assert.deepEqual(await storage.readFile("board.png"), pngBytes);
+    const rootFiles = await storage.listFiles();
+    assert.ok(rootFiles.includes("board.png"));
+    assert.equal(await storage.deleteFile("board.png"), true);
+    assert.equal(await storage.exists("board.png"), false);
+    // Path traversal must be rejected
+    assert.throws(() => storage.resolvePath("../secrets.json"), /invalid storage path|escapes/i);
+    assert.throws(() => storage.resolvePath("/etc/passwd"), /invalid storage path|escapes/i);
+
+    // 2. readRawBody / readJsonBody / sendJson
+    const makeStreamReq = (chunks) => {
+      const req = new EventEmitter();
+      req.resume = () => {};
+      req[Symbol.asyncIterator] = async function* () {
+        for (const c of chunks) yield Buffer.isBuffer(c) ? c : Buffer.from(c);
+      };
+      return req;
+    };
+    const raw = await readRawBody(makeStreamReq(["hello ", "world"]), { maxBytes: 32 });
+    assert.equal(raw.toString("utf8"), "hello world");
+    await assert.rejects(
+      () => readRawBody(makeStreamReq(["0123456789", "0123456789"]), { maxBytes: 12 }),
+      (err) => err?.statusCode === 413,
+    );
+    const parsed = await readJsonBody(makeStreamReq(['{"turn":2}']));
+    assert.deepEqual(parsed, { turn: 2 });
+    await assert.rejects(
+      () => readJsonBody(makeStreamReq(["{not-json"])),
+      (err) => err?.statusCode === 400,
+    );
+    const jRes = createFakeRes();
+    sendJson(jRes, 201, { ok: true, id: "x" });
+    assert.equal(jRes.statusCode, 201);
+    assert.equal(JSON.parse(jRes.bodyText()).id, "x");
+
+    // 3. createSseHub broadcast, initial event, disconnect cleanup, closeAll
+    const hub = createSseHub({ heartbeatMs: 0, maxClients: 2 });
+    const req1 = new EventEmitter();
+    const res1 = createFakeRes();
+    const req2 = new EventEmitter();
+    const res2 = createFakeRes();
+    assert.equal(hub.subscribe(req1, res1, { initialEvent: "state", initialData: { round: 1 } }), true);
+    assert.equal(hub.subscribe(req2, res2), true);
+    assert.equal(hub.clientCount(), 2);
+    // Max client cap rejects 3rd subscriber with 503
+    const req3 = new EventEmitter();
+    const res3 = createFakeRes();
+    hub.subscribe(req3, res3);
+    assert.equal(res3.statusCode, 503);
+    assert.equal(hub.clientCount(), 2);
+
+    hub.broadcast("turn", { player: "jack" });
+    assert.match(res1.bodyText(), /event: state\ndata: \{"round":1\}/);
+    assert.match(res1.bodyText(), /event: turn\ndata: \{"player":"jack"\}/);
+    assert.match(res2.bodyText(), /event: turn\ndata: \{"player":"jack"\}/);
+    req1.emit("close");
+    assert.equal(hub.clientCount(), 1);
+    hub.closeAll();
+    assert.equal(hub.clientCount(), 0);
+    assert.equal(res2.writableEnded, true);
+
+    // 4. createStaticAssetHandler serves audio/video assets cleanly
+    const pageDir = path.join(tmp, "page");
+    await mkdir(pageDir, { recursive: true });
+    await writeFile(path.join(pageDir, "horn.mp3"), Buffer.from("ID3FAKE"));
+    await writeFile(path.join(pageDir, "fx.webm"), Buffer.from("WEBMFAKE"));
+    const handler = createStaticAssetHandler({ baseUrl: "/extensions/soundboard/", rootDir: pageDir });
+    const mp3Res = createFakeRes();
+    await handler(createFakeReq({ method: "GET", url: "/extensions/soundboard/horn.mp3" }), mp3Res);
+    assert.equal(mp3Res.statusCode, 200);
+    assert.equal(mp3Res.headers["Content-Type"], "audio/mpeg");
+    const webmRes = createFakeRes();
+    await handler(createFakeReq({ method: "GET", url: "/extensions/soundboard/fx.webm" }), webmRes);
+    assert.equal(webmRes.statusCode, 200);
+    assert.equal(webmRes.headers["Content-Type"], "video/webm");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("SDK v1.1.0 hostApi.storage, hostApi.board(), POST /api/platform/tts/speak, and client canvas overlay isolation", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-sdk11-host-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    await mkdir(extensionsDir, { recursive: true });
+    const boardStateByBoard = { "hex-demo": { turn: 1 } };
+    const platformService = {
+      getSnapshot: (bid) => ({ boardId: bid, boardState: { ...(boardStateByBoard[bid] || {}) } }),
+      getBoardState: (bid) => ({ ...(boardStateByBoard[bid] || {}) }),
+      patchBoardState: (bid, patch) => {
+        boardStateByBoard[bid] = { ...(boardStateByBoard[bid] || {}), ...patch };
+        return { boardState: boardStateByBoard[bid], snapshot: platformService.getSnapshot(bid) };
+      },
+      setHighlights: () => [],
+      upsertStamp: () => null,
+      removeStamp: () => null,
+      getOcclusionMasks: () => [],
+      getTrackedMarkers: () => [],
+      checkLineOfSight: () => null,
+    };
+    const spoken = [];
+    const host = createPlatformExtensionHost({
+      platformService,
+      extensionsDir,
+      aiTtsService: {
+        speak: async (opts) => {
+          spoken.push(opts);
+          return { ok: true, synthesized: true, text: opts.text, audioUrl: "/tmp/line.wav" };
+        },
+      },
+    });
+
+    let initStorageWorked = false;
+    await host.register(defineAddon({
+      id: "hex-demo",
+      name: "Hex Demo",
+      version: "1.0.0",
+      board: { id: "hex-demo", name: "Hex Demo", hasCustomStage: false, calibrationMode: "board" },
+      dashboardModule: "/extensions/hex-demo/dash.js",
+      async init(hostApi) {
+        await hostApi.storage.writeJson("boot.json", { ready: true });
+        const b = hostApi.board("hex-demo");
+        b.patchBoardState({ booted: true });
+        initStorageWorked = (await hostApi.storage.readJson("boot.json"))?.ready === true;
+      },
+      handleAction: async () => ({ ok: true }),
+      async handleRequest(req, res, hostApi) {
+        const pathname = new URL(req.url, "http://localhost").pathname;
+        if (pathname === "/extensions/hex-demo/api/advance" && req.method === "POST") {
+          const b = hostApi.board("hex-demo");
+          const next = (Number(b.getBoardState().turn) || 1) + 1;
+          b.patchBoardState({ turn: next });
+          return sendJson(res, 200, { ok: true, turn: next });
+        }
+        res.writeHead(404).end();
+      },
+    }));
+
+    // Call handleRequest -> awaits async init() automatically, then mutates boardState via hostApi.board()
+    const advReq = createFakeReq({ url: "/extensions/hex-demo/api/advance", method: "POST" });
+    const advRes = createFakeRes();
+    const handled = await host.handleRequest(advReq, advRes);
+    assert.equal(handled, true);
+    assert.equal(advRes.statusCode, 200);
+    assert.equal(initStorageWorked, true);
+    assert.equal(boardStateByBoard["hex-demo"].booted, true);
+    assert.equal(boardStateByBoard["hex-demo"].turn, 2);
+
+    // POST /api/platform/tts/speak invokes host.speak()
+    const routes = createPlatformRouteHandler({
+      platformService,
+      extensionHost: host,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "hex-demo",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const ttsReq = createFakeReq({ url: "/api/platform/tts/speak", method: "POST", headers: { origin: "http://127.0.0.1:8787" } });
+    ttsReq._body = JSON.stringify({ text: "Night falls over Whitechapel.", language: "en" });
+    const ttsRes = createFakeRes();
+    await routes(ttsReq, ttsRes, "/api/platform/tts/speak", new URLSearchParams());
+    assert.equal(ttsRes.statusCode, 200);
+    assert.equal(JSON.parse(ttsRes.bodyText()).synthesized, true);
+    assert.equal(spoken[0].text, "Night falls over Whitechapel.");
+
+    // Client canvas overlay registry: zIndex ordering, board scoping, error isolation, and HUD registration
+    const registry = ensureAddonCanvasRegistry();
+    const order = [];
+    const u1 = registry.registerOverlay("hex-demo", () => { order.push("top"); }, { zIndex: 10 });
+    const u2 = registry.registerOverlay("hex-demo", () => { order.push("throw"); throw new Error("boom"); }, { zIndex: 5 });
+    const u3 = registry.registerOverlay("hex-demo", () => { order.push("base"); }, { zIndex: 1 });
+    const u4 = registry.registerOverlay("other-board", () => { order.push("wrong-board"); });
+    const mockCtx = { saves: 0, restores: 0, save() { this.saves++; }, restore() { this.restores++; } };
+    const drew = registry.drawOverlays(mockCtx, { boardId: "hex-demo", width: 1000, height: 800, now: 100, output: false });
+    assert.equal(drew, true);
+    assert.deepEqual(order, ["base", "throw", "top"]);
+    assert.equal(mockCtx.saves, 3);
+    assert.equal(mockCtx.restores, 3);
+
+    assert.equal(registry.hasActiveHud("hex-demo"), false);
+    const uHud = registry.registerHud("hex-demo", () => true);
+    assert.equal(registry.hasActiveHud("hex-demo"), true);
+    assert.equal(registry.hasActiveHud("other-board"), false);
+    assert.equal(registry.drawHud({ ctx: mockCtx, boardId: "hex-demo", width: 1920, height: 1080, output: true }), true);
+    u1(); u2(); u3(); u4(); uHud();
+    assert.equal(registry.hasActiveHud("hex-demo"), false);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

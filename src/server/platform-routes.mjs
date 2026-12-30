@@ -1348,6 +1348,27 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // POST /api/platform/tts/speak — synthesize/speak short game narration via TableTop Beamer's TTS engine
+      if (routePath === "/api/platform/tts/speak" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const text = typeof body?.text === "string" ? body.text.trim().slice(0, 600) : "";
+        if (!text) {
+          sendJson(res, 400, { ok: false, error: "text is required" });
+          return true;
+        }
+        const result = typeof extensionHost?.speak === "function"
+          ? await extensionHost.speak({
+            text,
+            language: typeof body.language === "string" ? body.language : null,
+            voiceModel: typeof body.voiceModel === "string" ? body.voiceModel : null,
+            voiceProfile: typeof body.voiceProfile === "string" ? body.voiceProfile : null,
+          })
+          : { ok: false, text, synthesized: false };
+        sendJson(res, 200, result);
+        return true;
+      }
+
       // POST /api/platform/tools/ping — flash a pulsing 3s spotlight ping on the projector & dashboard
       if (routePath === "/api/platform/tools/ping" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
@@ -1413,6 +1434,7 @@ export function createPlatformRouteHandler({
         const canRestart = Boolean(localClient && typeof canRestartServer === "function" && canRestartServer());
         sendJson(res, 200, {
           ok: true,
+          sdkVersion: extensionHost?.sdkVersion || null,
           extensions: extensionHost.list(),
           available,
           activeProgress,

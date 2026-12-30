@@ -136,9 +136,10 @@ export async function validateAddonDirectory(targetDir) {
       }
     }
 
-    // Check that integrated dashboard & settings modules never call getUserMedia({ video }) directly
+    // Check that integrated dashboard, output & settings modules exist and never call getUserMedia({ video }) directly
     const clientModuleRoutes = [
       manifest.dashboardModule,
+      manifest.outputModule,
       manifest.settings?.ai?.module,
       manifest.settings?.board,
       manifest.settings?.system,

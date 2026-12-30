@@ -74,6 +74,9 @@ function initSsrOutputHost() {
       console.warn(`[extensions:ssr] unmount failed for '${prev.addonId}':`, err?.message || err);
     }
     prev.sdk?.dispose?.();
+    if (document.body) {
+      delete document.body.dataset.addonHideRoomLabels;
+    }
   }
 
   async function syncMountedOutput() {
@@ -139,6 +142,9 @@ function initSsrOutputHost() {
         return;
       }
       mounted = { addonId: targetExt.id, boardId, moduleUrl, sdk, cleanup };
+      if (document.body && targetExt.board?.hideRoomLabels === true) {
+        document.body.dataset.addonHideRoomLabels = "1";
+      }
     } catch (err) {
       console.warn(`[extensions:ssr] Failed to mount outputModule '${moduleUrl}':`, err?.message || err);
       sdk.dispose();
@@ -164,213 +170,6 @@ function initSsrOutputHost() {
       // Transient server restart; next poll retries cleanly.
     }
   }
-
-  function setLocalDialogStatus(message, isError = false) {
-    if (!localDialogStatusEl) return;
-    const text = String(message || "").trim();
-    localDialogStatusEl.textContent = text;
-    localDialogStatusEl.hidden = !text;
-    localDialogStatusEl.classList.toggle("is-error", Boolean(isError && text));
-  }
-
-  function resetLocalBranches(placeholderText = "Select a Git folder first…") {
-    state.localGitBranches = [];
-    state.localGitValidPath = "";
-    if (!localBranchSelect) return;
-    localBranchSelect.replaceChildren();
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = placeholderText;
-    localBranchSelect.append(opt);
-    localBranchSelect.value = "";
-  }
-
-  let localGitProbeSeq = 0;
-  let localPathDebounceTimer = null;
-
-  async function inspectLocalGitFolder(rawPath) {
-    const folderPath = String(rawPath || "").trim();
-    if (!folderPath) {
-      resetLocalBranches();
-      setLocalDialogStatus("");
-      renderAddonsList();
-      return;
-    }
-    const seq = ++localGitProbeSeq;
-    state.inspectingLocalGit = true;
-    resetLocalBranches("Reading Git branches…");
-    setLocalDialogStatus("");
-    renderAddonsList();
-    try {
-      const response = await fetch("/api/platform/extensions/local-git-info", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: folderPath }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (seq !== localGitProbeSeq) return;
-      if (!response.ok || data?.ok === false || !Array.isArray(data?.branches) || data.branches.length === 0) {
-        throw new Error(data?.error || "Folder is not a valid Git repository.");
-      }
-      state.localGitBranches = data.branches;
-      state.localGitValidPath = data.path || folderPath;
-      if (localBranchSelect) {
-        localBranchSelect.replaceChildren();
-        for (const b of data.branches) {
-          const opt = document.createElement("option");
-          opt.value = b;
-          opt.textContent = b === data.currentBranch ? `${b} (checked out)` : b;
-          localBranchSelect.append(opt);
-        }
-        localBranchSelect.value = data.defaultBranch || data.branches[0];
-      }
-      setLocalDialogStatus("");
-    } catch (err) {
-      if (seq !== localGitProbeSeq) return;
-      resetLocalBranches("Not a Git repository");
-      setLocalDialogStatus(err?.message || String(err), true);
-    } finally {
-      if (seq === localGitProbeSeq) {
-        state.inspectingLocalGit = false;
-        renderAddonsList();
-      }
-    }
-  }
-
-  function closeLocalDialog() {
-    if (!localDialog || state.addingLocal || state.browsingLocal) return;
-    setLocalDialogStatus("");
-    if (localDialog.open) localDialog.close();
-  }
-
-  openLocalBtn?.addEventListener("click", () => {
-    if (!localDialog || !state.localClient || state.addingLocal) return;
-    setLocalDialogStatus("");
-    if (!localPathInput?.value?.trim()) {
-      resetLocalBranches();
-    } else if (localPathInput.value.trim() !== state.localGitValidPath) {
-      void inspectLocalGitFolder(localPathInput.value);
-    }
-    if (!localDialog.open) localDialog.showModal();
-    renderAddonsList();
-    localPathInput?.focus();
-  });
-
-  localPathInput?.addEventListener("input", () => {
-    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
-    const val = (localPathInput.value || "").trim();
-    if (!val) {
-      resetLocalBranches();
-      setLocalDialogStatus("");
-      renderAddonsList();
-      return;
-    }
-    localPathDebounceTimer = setTimeout(() => {
-      void inspectLocalGitFolder(localPathInput.value);
-    }, 350);
-  });
-  localPathInput?.addEventListener("change", () => {
-    if (localPathDebounceTimer) clearTimeout(localPathDebounceTimer);
-    void inspectLocalGitFolder(localPathInput.value);
-  });
-
-  localCancelBtn?.addEventListener("click", closeLocalDialog);
-  localDialog?.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    closeLocalDialog();
-  });
-  localDialog?.addEventListener("click", (event) => {
-    if (event.target === localDialog) closeLocalDialog();
-  });
-
-  localBrowseBtn?.addEventListener("click", async () => {
-    if (state.browsingLocal || state.addingLocal || !state.localClient) return;
-    state.browsingLocal = true;
-    setLocalDialogStatus("");
-    renderAddonsList();
-    try {
-      const response = await fetch("/api/platform/extensions/browse-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data?.ok === false) {
-        throw new Error(data?.error || "Could not open folder picker.");
-      }
-      if (data.path && localPathInput) {
-        localPathInput.value = data.path;
-        state.browsingLocal = false;
-        await inspectLocalGitFolder(data.path);
-        localBranchSelect?.focus();
-        return;
-      } else if (data.supported === false) {
-        setLocalDialogStatus("Native folder picker unavailable on this display; paste the Git folder path directly above.");
-      }
-    } catch (err) {
-      setLocalDialogStatus(err?.message || String(err), true);
-    } finally {
-      state.browsingLocal = false;
-      renderAddonsList();
-    }
-  });
-
-  localFormEl?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (state.addingLocal || !state.localClient) return;
-    const folderPath = (localPathInput?.value || "").trim();
-    const branch = (localBranchSelect?.value || "").trim();
-    if (!folderPath || !branch) return;
-    state.addingLocal = true;
-    state.activeProgress = {
-      id: "__local__",
-      stage: "loading",
-      label: `Installing from local Git folder (${branch})…`,
-      detail: folderPath,
-      percent: null,
-    };
-    setLocalDialogStatus("");
-    renderCustomDialogProgress();
-    renderAddonsList();
-    syncProgressPolling();
-    try {
-      const response = await fetch("/api/platform/extensions/local-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: folderPath, branch }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data?.ok === false) {
-        throw new Error(data?.error || `Local add-on install failed (HTTP ${response.status}).`);
-      }
-      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
-      if (Array.isArray(data.available)) state.available = data.available;
-      state.activeProgress = null;
-      if (localPathInput) localPathInput.value = "";
-      resetLocalBranches();
-      setLocalDialogStatus("");
-      if (localDialog?.open) localDialog.close();
-      syncAddonSettingsContributions();
-      syncAddonsTabUpdateBadge();
-      await refreshBoardCatalog();
-      const name = data?.entry?.name || data?.id || "Add-on";
-      if (data.restartRequired && state.canRestart) {
-        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
-      } else if (data.restartRequired) {
-        setStatus(`${name} updated from local Git folder. Restart TableTop Beamer to apply.`);
-      } else {
-        setStatus(`${name} added from local Git folder (${branch}) — now selectable under Boards.`);
-      }
-    } catch (err) {
-      setLocalDialogStatus(err?.message || String(err), true);
-    } finally {
-      state.addingLocal = false;
-      state.activeProgress = null;
-      renderCustomDialogProgress();
-      renderAddonsList();
-      syncProgressPolling();
-    }
-  });
 
   window.addEventListener("ttb:board-changed", (event) => {
     const nextId = event?.detail?.boardId || "";
@@ -945,6 +744,11 @@ function initDashboardExtensionsHost() {
       delete document.body.dataset.addonActive;
       delete document.body.dataset.addonBoardId;
       delete document.body.dataset.addonCustomStage;
+      delete document.body.dataset.addonHideClassic;
+      delete document.body.dataset.addonHideWargame;
+      delete document.body.dataset.addonHideXeno;
+      delete document.body.dataset.addonHideCameraFx;
+      delete document.body.dataset.addonHideRoomLabels;
     }
     syncDashboardHostVisibility();
     try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
@@ -999,15 +803,21 @@ function initDashboardExtensionsHost() {
       return;
     }
 
+    const boardDesc = addonMeta.board || targetBoard.platform?.addon?.board || {};
     if (document.body) {
       document.body.dataset.addonActive = "1";
       document.body.dataset.addonBoardId = targetBoard.id;
+      document.body.dataset.addonHideClassic = boardDesc.hideClassicBoardPanels === false ? "0" : "1";
+      document.body.dataset.addonHideWargame = (boardDesc.hideWargameDock === false || boardDesc.showPlatformFeatures === true) ? "0" : "1";
+      document.body.dataset.addonHideXeno = boardDesc.hideXenoAiPanel === false ? "0" : "1";
+      document.body.dataset.addonHideCameraFx = boardDesc.hideCameraEffectsSwitch === false ? "0" : "1";
+      document.body.dataset.addonHideRoomLabels = boardDesc.hideRoomLabels === true ? "1" : "0";
     }
 
     const sdk = createAddonClientContext({
       addonId: addonMeta.id,
       boardId: targetBoard.id,
-      board: addonMeta.board || targetBoard.platform?.addon?.board || null,
+      board: boardDesc,
       stageHost,
       dashboardHost,
       settingsHost,
@@ -1019,6 +829,7 @@ function initDashboardExtensionsHost() {
           reason: "addon-switch-board",
         });
       },
+      onRefreshBoard: () => refreshBoardCatalog({ updatedBoardId: targetBoard.id }),
     });
 
     if (dashboardHost) {
@@ -1068,7 +879,7 @@ function initDashboardExtensionsHost() {
         return;
       }
 
-      if (stageHost && stageHost.childElementCount > 0) {
+      if (stageHost && stageHost.childElementCount > 0 && boardDesc.hasCustomStage !== false) {
         sdk.setCustomStageActive(true);
       }
 
