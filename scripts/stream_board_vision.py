@@ -69,10 +69,29 @@ def _load_camera_model_presets():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data.get("models"), list):
-                models.extend(data["models"])
+                addon_dir = path.parent if path.parent.name != "config" else None
+                for model in data["models"]:
+                    if isinstance(model, dict) and addon_dir is not None:
+                        model = {**model, "_addonDir": str(addon_dir)}
+                        if isinstance(model.get("checkpoints"), list):
+                            model["checkpoints"] = [
+                                ({**cp, "_addonDir": str(addon_dir)} if isinstance(cp, dict) else cp)
+                                for cp in model["checkpoints"]
+                            ]
+                    models.append(model)
         except Exception:
             continue
     return {"models": models}
+
+
+def _resolve_adapter_path(preset, rel_path):
+    root = Path(__file__).resolve().parents[1]
+    addon_dir = preset.get("_addonDir") if isinstance(preset, dict) else None
+    if addon_dir:
+        candidate = Path(addon_dir) / rel_path
+        if candidate.is_file():
+            return candidate
+    return root / "config" / rel_path
 
 
 def identify_checkpoint(checkpoint, model_id=None):
@@ -588,7 +607,7 @@ def run_detector(args, url, model_identity, preset, progress):
         names = overview_predictor.class_names
         if review_rules := preset.get("pieceReview"):
             from board_piece_review import BoardPieceReview
-            path = Path(__file__).resolve().parents[1] / "config" / review_rules["fileName"]
+            path = _resolve_adapter_path(preset, review_rules["fileName"])
             piece_review = BoardPieceReview(path, review_rules, names)
         progress.show("preparing")
     else:
@@ -613,11 +632,11 @@ def run_detector(args, url, model_identity, preset, progress):
         model = model_type(device=device, **weights)
         progress.show("preparing")
         if small_objects and preset.get("detailAdapter"):
-            adapter_path = Path(__file__).resolve().parents[1] / "config" / preset["detailAdapter"]
+            adapter_path = _resolve_adapter_path(preset, preset["detailAdapter"])
             detail = DetailDetector(model, json.loads(adapter_path.read_text(encoding="utf-8")), torch)
         if detail and preset.get("markerAppearance"):
             from marker_appearance import MarkerAppearance, review_fire_markers
-            marker_path = Path(__file__).resolve().parents[1] / "config" / preset["markerAppearance"]
+            marker_path = _resolve_adapter_path(preset, preset["markerAppearance"])
             marker_appearance = MarkerAppearance.load(marker_path, device)
         overview_predictor = detail if detail and detail.has_overview_review else model.inference(compile=False)
         names = detail.classes if detail else model.class_names

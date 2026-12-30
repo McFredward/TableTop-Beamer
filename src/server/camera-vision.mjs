@@ -34,6 +34,16 @@ export function registerCameraModelPresets(models = []) {
   }
 }
 
+export function unregisterCameraModelPresets(modelIds = []) {
+  if (!Array.isArray(modelIds)) return;
+  for (const rawId of modelIds) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) continue;
+    registeredCameraModels.delete(id);
+    modelEffectAliases.delete(id);
+  }
+}
+
 export function getCameraModelPresets() {
   return [...registeredCameraModels.values()];
 }

@@ -41,6 +41,8 @@ import {
   saveAddonFavorites,
 } from "../src/app/runtime/ui/addon-store-modal.js";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
+import { downloadVisionCheckpoint } from "../src/server/managed-vision.mjs";
+import { registerCameraModelPresets, unregisterCameraModelPresets } from "../src/server/camera-vision.mjs";
 import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
 import { resolvePublicStaticFile } from "../src/server/static-file-security.mjs";
@@ -3097,4 +3099,239 @@ test("platform-extensions strips rawBoard/rooms from public list, caches virtual
   const ssrBody = JSON.parse(ssrRes.bodyText());
   assert.equal(ssrBody.activeBoardId, "perf-board");
   assert.equal(ssrBody.extensions[0].board.rawBoard, undefined);
+});
+
+test("camera vision checkpoints download from add-on GitHub Releases repository, and uninstall deletes weights while preserving settings & alignment profiles", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-weights-uninstall-"));
+  const extRoot = path.join(tmpDir, "extensions");
+  let server;
+  const requestedUrls = [];
+  const fakeModelBytes = Buffer.from("fake-onnx-checkpoint-payload-v42", "utf8");
+  const fakeModelSha = createHash("sha256").update(fakeModelBytes).digest("hex");
+
+  try {
+    // 1. Register camera model preset carrying add-on repository and test downloadVisionCheckpoint()
+    registerCameraModelPresets([{
+      id: "nemesis-test-vision",
+      name: "Nemesis Test Vision",
+      repository: "McFredward/tt-beamer-addon-nemesis",
+      classes: ["intruder"],
+      checkpoints: [
+        {
+          id: "v4.2",
+          name: "Nemesis v4.2",
+          fileName: "nemesis-test-v42.onnx",
+          backend: "onnx",
+          releaseTag: "nemesis-edgecrafter-v4.2",
+          checkpointSha256: fakeModelSha,
+        },
+        {
+          id: "legacy",
+          name: "Legacy Core Weight",
+          fileName: "nemesis-legacy-core.onnx",
+          backend: "onnx",
+          repository: "McFredward/TableTop-Beamer",
+          releaseTag: "nemesis-edgecrafter-v4",
+          checkpointSha256: fakeModelSha,
+        },
+      ],
+    }]);
+
+    const fakeFetch = async (url) => {
+      requestedUrls.push(String(url));
+      if (String(url).endsWith(".md")) {
+        return { ok: false, status: 404, body: null };
+      }
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(fakeModelBytes);
+          controller.close();
+        },
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === "content-length" ? String(fakeModelBytes.length) : null) },
+        body: stream,
+      };
+    };
+
+    const dlAddon = await downloadVisionCheckpoint({
+      root: tmpDir,
+      modelId: "nemesis-test-vision",
+      checkpoint: ".vision/nemesis-test-v42.onnx",
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(dlAddon.repository, "McFredward/tt-beamer-addon-nemesis");
+    assert.ok(
+      requestedUrls.includes("https://github.com/McFredward/tt-beamer-addon-nemesis/releases/download/nemesis-edgecrafter-v4.2/nemesis-test-v42.onnx"),
+      `Expected download from add-on repo Releases, got: ${requestedUrls.join(", ")}`,
+    );
+
+    const dlLegacy = await downloadVisionCheckpoint({
+      root: tmpDir,
+      modelId: "nemesis-test-vision",
+      checkpoint: ".vision/nemesis-legacy-core.onnx",
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(dlLegacy.repository, "McFredward/TableTop-Beamer");
+    assert.ok(
+      requestedUrls.includes("https://github.com/McFredward/TableTop-Beamer/releases/download/nemesis-edgecrafter-v4/nemesis-legacy-core.onnx"),
+      `Expected checkpoint-level repository override to work, got: ${requestedUrls.join(", ")}`,
+    );
+
+    // 2. Test uninstall deletes SDK weights, .vision checkpoints, and invokes onBeforeUninstall + onUninstall,
+    //    while preserving settings, alignment profiles, board overrides, shared checkpoints, and keeping weights on update!
+    const events = [];
+    const customWeightPath = path.join(tmpDir, "config", "ai-models", "weights", "custom-gpu", "ready.json");
+    await mkdir(path.dirname(customWeightPath), { recursive: true });
+    await writeFile(customWeightPath, '{"installedAt":"2026-12-30"}', "utf8");
+
+    const customLogFile = path.join(tmpDir, "onuninstall-calls.log");
+    const sdkIndexV1 = `
+      import { rmSync, appendFileSync } from "node:fs";
+      import path from "node:path";
+      export default {
+        id: "vision-addon",
+        name: "Vision Addon",
+        version: "1.0.0",
+        repository: "McFredward/tt-beamer-addon-nemesis",
+        models: [{ id: "m1", name: "Detector", fileName: "detector-root.onnx", required: false }],
+        cameraModels: [{
+          id: "vision-addon-model",
+          name: "Vision Addon Model",
+          checkpoints: [
+            { id: "own", fileName: "vision-own.onnx", backend: "onnx" },
+            { id: "shared", fileName: "vision-shared.onnx", backend: "onnx" },
+          ],
+        }],
+        async handleAction() { return { ok: true }; },
+        onUninstall() {
+          appendFileSync(${JSON.stringify(customLogFile)}, "uninstalled\\n");
+          rmSync(${JSON.stringify(path.join(tmpDir, "config", "ai-models", "weights"))}, { recursive: true, force: true });
+        },
+      };
+    `;
+    const sdkIndexV2 = sdkIndexV1.replace('"1.0.0"', '"1.1.0"');
+
+    const tarV1 = await buildTarball(tmpDir, { "index.mjs": sdkIndexV1 });
+    const tarV2 = await buildTarball(tmpDir, { "index.mjs": sdkIndexV2 });
+
+    server = createServer(async (req, res) => {
+      const f = req.url.endsWith(COMMIT_B) ? tarV2 : tarV1;
+      const data = await readFile(f);
+      res.writeHead(200, { "Content-Type": "application/gzip", "Content-Length": data.length });
+      res.end(data);
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+
+    const host = createPlatformExtensionHost({
+      platformService: {},
+      getBoard: () => null,
+      extensionsDir: extRoot,
+    });
+    // Register a second add-on that shares vision-shared.onnx so it MUST NOT be deleted
+    host.register({
+      id: "other-vision-addon",
+      name: "Other Vision",
+      version: "1.0.0",
+      cameraModels: [{
+        id: "other-model",
+        name: "Other Model",
+        checkpoints: [{ id: "shared", fileName: "vision-shared.onnx", backend: "onnx" }],
+      }],
+      handleAction: async () => ({ ok: true }),
+    });
+
+    let activeCommit = COMMIT_A;
+    const localCatalogPath = path.join(tmpDir, "extensions.local.json");
+    const writeCat = async () => {
+      await writeFile(localCatalogPath, JSON.stringify({
+        extensions: [{
+          id: "vision-addon",
+          name: "Vision Addon",
+          repository: "McFredward/tt-beamer-addon-nemesis",
+          commit: activeCommit,
+          archiveUrl: `http://127.0.0.1:${port}/tar/${activeCommit}`,
+        }],
+      }), "utf8");
+    };
+    await writeCat();
+
+    const installer = createExtensionInstaller({
+      rootDir: tmpDir,
+      extensionsDir: extRoot,
+      extensionHost: host,
+      catalog: [],
+      localCatalogPath,
+      onBeforeUninstall: async ({ id, cameraModelIds }) => {
+        events.push(`before:${id}:${cameraModelIds.join(",")}`);
+      },
+    });
+
+    await installer.install("vision-addon");
+
+    // Populate model weights (declarative models dir, tracked root weight, exclusive .vision weight, shared .vision weight)
+    // AND user settings + alignment profiles + board override that MUST be preserved!
+    const dataDir = path.join(extRoot, "vision-addon-data");
+    await mkdir(path.join(dataDir, "models"), { recursive: true });
+    await writeFile(path.join(dataDir, "models", "sub-weight.onnx"), "sub-model-bytes", "utf8");
+    await writeFile(path.join(dataDir, "detector-root.onnx"), "root-model-bytes", "utf8");
+    await writeFile(path.join(dataDir, ".ttb-models-state.json"), JSON.stringify({
+      "detector-root.onnx": { sha256: "abc", size: 16 },
+    }), "utf8");
+    await writeFile(path.join(dataDir, "settings.json"), '{"keepSettings":true}', "utf8");
+
+    const visionDir = path.join(tmpDir, ".vision");
+    await mkdir(visionDir, { recursive: true });
+    await writeFile(path.join(visionDir, "vision-own.onnx"), "own-onnx-weights", "utf8");
+    await writeFile(path.join(visionDir, "vision-shared.onnx"), "shared-onnx-weights", "utf8");
+    await writeFile(path.join(visionDir, "settings.json"), '{"device":"auto"}', "utf8");
+
+    const configDir = path.join(tmpDir, "config");
+    await mkdir(path.join(configDir, "boards"), { recursive: true });
+    await writeFile(path.join(configDir, "projection-profiles.json"), '{"profiles":[{"id":"living-room"}]}', "utf8");
+    await writeFile(path.join(configDir, "boards", "vision-addon.json"), '{"customEdit":true}', "utf8");
+
+    // Update must keep ALL cached weights and must NOT call onUninstall()
+    activeCommit = COMMIT_B;
+    await writeCat();
+    const upd = await installer.install("vision-addon");
+    assert.equal(upd.updated, true);
+    assert.equal((await stat(path.join(dataDir, "models", "sub-weight.onnx"))).isFile(), true);
+    assert.equal((await stat(path.join(visionDir, "vision-own.onnx"))).isFile(), true);
+    assert.equal((await stat(customWeightPath)).isFile(), true);
+    await assert.rejects(() => stat(customLogFile), "Update must NOT invoke onUninstall()");
+
+    // Uninstall MUST delete all add-on weights and invoke onBeforeUninstall + onUninstall,
+    // while keeping settings, alignment profiles, board overrides, and shared checkpoints!
+    const rem = await installer.uninstall("vision-addon");
+    assert.equal(rem.removed, true);
+    assert.equal(rem.settingsPreserved, true);
+    assert.equal(rem.profilesPreserved, true);
+    assert.equal(rem.weightsRemovedCount, 3, "Must delete sub-weight.onnx, detector-root.onnx, and vision-own.onnx");
+    assert.ok(rem.weightsRemovedBytes > 0);
+    assert.deepEqual(events, ["before:vision-addon:vision-addon-model"]);
+    assert.equal((await readFile(customLogFile, "utf8")).trim(), "uninstalled");
+
+    // Verify weights deleted
+    await assert.rejects(() => stat(path.join(extRoot, "vision-addon")));
+    await assert.rejects(() => stat(path.join(dataDir, "models")));
+    await assert.rejects(() => stat(path.join(dataDir, "detector-root.onnx")));
+    await assert.rejects(() => stat(path.join(dataDir, ".ttb-models-state.json")));
+    await assert.rejects(() => stat(path.join(visionDir, "vision-own.onnx")));
+    await assert.rejects(() => stat(customWeightPath));
+
+    // Verify settings, alignment profiles, board overrides, and shared weights preserved!
+    assert.equal(await readFile(path.join(dataDir, "settings.json"), "utf8"), '{"keepSettings":true}');
+    assert.equal(await readFile(path.join(visionDir, "settings.json"), "utf8"), '{"device":"auto"}');
+    assert.equal(await readFile(path.join(visionDir, "vision-shared.onnx"), "utf8"), "shared-onnx-weights");
+    assert.equal(await readFile(path.join(configDir, "projection-profiles.json"), "utf8"), '{"profiles":[{"id":"living-room"}]}');
+    assert.equal(await readFile(path.join(configDir, "boards", "vision-addon.json"), "utf8"), '{"customEdit":true}');
+  } finally {
+    unregisterCameraModelPresets(["nemesis-test-vision", "vision-addon-model", "other-model"]);
+    await new Promise(resolve => server?.close(resolve) ?? resolve());
+    await rm(tmpDir, { recursive: true, force: true });
+  }
 });

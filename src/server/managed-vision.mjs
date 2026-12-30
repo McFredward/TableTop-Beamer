@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { getCameraModelPresets, registerCameraModelPresets } from "./camera-vision.mjs";
 
 const RELEASE_BASE_URL = "https://github.com/McFredward/TableTop-Beamer/releases/download";
+const RELEASE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const VALID_VISION_DEVICES = new Set(["auto", "cpu", "cuda", "migraphx", "directml", "coreml"]);
 const EDGECRAFTER_LEGAL_FILES = Object.freeze([
   ["EdgeCrafter-LICENSE.md", "c4ef193229424252f99717c62af22eef637a768cd16139eb5b019934d8372795"],
@@ -331,14 +332,20 @@ async function downloadVerifiedFile(url, targetPath, expectedSha256, { onProgres
 
 export async function downloadVisionCheckpoint({ root, checkpoint, modelId = "", onProgress, fetchImpl = fetch }) {
   const normalized = normalizeVisionRelPath(checkpoint);
-  const { checkpoints: presetList, modelId: resolvedModelId } = getModelCheckpoints(modelId, root);
+  const { model, checkpoints: presetList, modelId: resolvedModelId } = getModelCheckpoints(modelId, root);
   const preset = presetList.find(item => presetCheckpointId(item, resolvedModelId || "model") === normalized);
   if (!preset || !preset.releaseTag || !preset.fileName || !preset.checkpointSha256) {
     throw new Error("Selected checkpoint is not an official downloadable release");
   }
   const visionDir = resolve(root, ".vision");
   mkdirSync(visionDir, { recursive: true });
-  const baseUrl = `${RELEASE_BASE_URL}/${preset.releaseTag}`;
+  const rawRepo = typeof preset.repository === "string" && preset.repository.trim()
+    ? preset.repository.trim()
+    : (typeof model?.repository === "string" && model.repository.trim() ? model.repository.trim() : "");
+  const releaseRepo = rawRepo && RELEASE_REPO_RE.test(rawRepo) ? rawRepo : "";
+  const baseUrl = releaseRepo
+    ? `https://github.com/${releaseRepo}/releases/download/${encodeURIComponent(preset.releaseTag)}`
+    : `${RELEASE_BASE_URL}/${encodeURIComponent(preset.releaseTag)}`;
   if (preset.backend === "onnx") {
     for (const [legalFile, legalSha] of EDGECRAFTER_LEGAL_FILES) {
       try {
@@ -355,10 +362,52 @@ export async function downloadVisionCheckpoint({ root, checkpoint, modelId = "",
     { onProgress, fetchImpl },
   );
   return {
-    id: presetCheckpointId(preset),
+    id: presetCheckpointId(preset, resolvedModelId || "model"),
     fileName: preset.fileName,
     name: preset.name,
+    repository: releaseRepo || "McFredward/TableTop-Beamer",
   };
+}
+
+/**
+ * Delete downloaded `.vision/<fileName>` camera model weights belonging exclusively
+ * to an uninstalled add-on. Preserves `.vision/settings.json`, `.vision/venv/`,
+ * and any checkpoints referenced by other still-installed add-ons.
+ */
+export function cleanupCameraModelWeights({ root = process.cwd(), cameraModels = [], keepFileNames = new Set() } = {}) {
+  const visionDir = resolve(root, ".vision");
+  if (!existsSync(visionDir)) return { removedFiles: [], removedBytes: 0 };
+  const keep = new Set([...keepFileNames].map(f => String(f || "").trim().toLowerCase()).filter(Boolean));
+  const candidates = new Set();
+  for (const model of Array.isArray(cameraModels) ? cameraModels : []) {
+    if (!model || typeof model !== "object") continue;
+    if (typeof model.id === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(model.id.trim())) {
+      candidates.add(`${model.id.trim()}.pth`);
+    }
+    for (const cp of Array.isArray(model.checkpoints) ? model.checkpoints : []) {
+      const fn = typeof cp?.fileName === "string" ? cp.fileName.trim() : "";
+      if (fn && !fn.includes("/") && !fn.includes("\\") && !fn.includes("..") && /\.(?:onnx|pth)$/i.test(fn)) {
+        candidates.add(fn);
+      }
+    }
+  }
+  const removedFiles = [];
+  let removedBytes = 0;
+  for (const fileName of candidates) {
+    if (keep.has(fileName.toLowerCase())) continue;
+    const abs = resolve(visionDir, fileName);
+    if (!abs.startsWith(visionDir + (visionDir.endsWith("\\") || visionDir.endsWith("/") ? "" : process.platform === "win32" ? "\\" : "/"))) {
+      continue;
+    }
+    const st = fileInfo(abs);
+    if (!st) continue;
+    try {
+      rmSync(abs, { force: true });
+      removedFiles.push(`.vision/${fileName}`);
+      removedBytes += st.size;
+    } catch { /* ignore locked/already-deleted file */ }
+  }
+  return { removedFiles, removedBytes };
 }
 
 function stopWorker(worker, synchronous = false) {

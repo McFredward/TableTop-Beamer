@@ -18,7 +18,7 @@ import {
   normalizeAddonRoutePath,
   resolveAddonModelPath,
 } from "./addon-sdk.mjs";
-import { registerCameraModelPresets } from "./camera-vision.mjs";
+import { registerCameraModelPresets, unregisterCameraModelPresets } from "./camera-vision.mjs";
 import { PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
 
 export function createGenericAiTtsService({
@@ -310,7 +310,7 @@ export function createPlatformExtensionHost({
   function toPublicMeta(entry) {
     const cached = publicMetaCache.get(entry.id);
     if (cached && cached._record === entry) return cached.meta;
-    const { handleAction: _ha, handleRequest, init: _init, dispose: _dispose, initPromise: _ip, ...meta } = entry;
+    const { handleAction: _ha, handleRequest, init: _init, dispose: _dispose, onUninstall: _ou, initPromise: _ip, ...meta } = entry;
     const lightBoard = meta.board ? stripHeavyBoardDescriptor(meta.board) : null;
     const lightBoards = Array.isArray(meta.boards)
       ? meta.boards.map(stripHeavyBoardDescriptor)
@@ -364,7 +364,9 @@ export function createPlatformExtensionHost({
     const models = defineAddonModels(extension.id, extension.models, {
       repository: typeof extension.repository === "string" ? extension.repository : "",
     });
-    const cameraModels = defineAddonCameraModels(extension.cameraModels);
+    const cameraModels = defineAddonCameraModels(extension.cameraModels, {
+      repository: typeof extension.repository === "string" ? extension.repository : "",
+    });
     if (cameraModels.length > 0) {
       registerCameraModelPresets(cameraModels);
     }
@@ -393,6 +395,7 @@ export function createPlatformExtensionHost({
       handleRequest: typeof extension.handleRequest === "function" ? extension.handleRequest : null,
       init: typeof extension.init === "function" ? extension.init : null,
       dispose: typeof extension.dispose === "function" ? extension.dispose : null,
+      onUninstall: typeof extension.onUninstall === "function" ? extension.onUninstall : null,
       board,
       ...(boards.length > 0 ? { boards } : {}),
       settings,
@@ -441,9 +444,16 @@ export function createPlatformExtensionHost({
     return register({ ...ext, builtin: Boolean(builtin) });
   }
 
-  async function unregister(extensionId) {
+  async function unregister(extensionId, { uninstall = false } = {}) {
     const existing = extensions.get(extensionId);
     if (!existing || existing.builtin) return false;
+    if (uninstall && typeof existing.onUninstall === "function") {
+      try {
+        await existing.onUninstall(buildHostApi(extensionId));
+      } catch (err) {
+        console.warn(`[platform-extensions] onUninstall failed for '${extensionId}':`, err?.message || err);
+      }
+    }
     extensions.delete(extensionId);
     clearBoardCachesFor(extensionId);
     lifecycleHooks.delete(extensionId);
@@ -462,6 +472,14 @@ export function createPlatformExtensionHost({
     for (const [childId, childRec] of [...extensions.entries()]) {
       if (childRec.parentExtensionId === extensionId) {
         extensions.delete(childId);
+      }
+    }
+    if (Array.isArray(existing.cameraModels) && existing.cameraModels.length > 0) {
+      unregisterCameraModelPresets(existing.cameraModels.map(m => m.id));
+      for (const other of extensions.values()) {
+        if (Array.isArray(other.cameraModels) && other.cameraModels.length > 0) {
+          registerCameraModelPresets(other.cameraModels);
+        }
       }
     }
     if (existing.dispose) {

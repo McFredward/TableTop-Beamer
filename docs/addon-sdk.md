@@ -173,6 +173,11 @@ export default defineAddon({
     // Read/mutate board state from init() or handleRequest() too:
     // const boardCtx = hostApi.board("my-game");
   },
+  async onUninstall(hostApi) {
+    // Optional: invoked ONLY when the user explicitly removes/uninstalls the add-on
+    // (NEVER on updates or server restarts). Clean up custom model-weight directories here;
+    // keep user settings, alignment profiles, and saved media intact.
+  },
   async handleAction(action, payload, ctx) {
     if (action === "nextRound") {
       const round = (Number(ctx.getBoardState().round) || 1) + 1;
@@ -483,7 +488,24 @@ How TableTop Beamer handles declared `models`:
 2. **Atomic SHA-256 verification:** Downloads write to a `.part` temp file, verify the 64-character `sha256` checksum on the fly, and atomically rename into `extensions/<id>-data/` only on match (corrupted `.part` files are deleted immediately).
 3. **Smart cache across updates:** If the model file in `extensions/<id>-data/` already matches the declared `sha256`, add-on code updates skip re-downloading weights. Bumping `releaseTag` + `sha256` automatically downloads the new weights before swapping the update.
 4. **On-demand & optional models:** Optional models (`required: false`) or missing models can be downloaded anytime via the **Download models** button on the add-on card (`POST /api/platform/extensions/:id/models/download`).
-5. **Public releases required for catalog registration:** Keep the add-on's GitHub Releases public before submitting a PR to `EXTENSION_CATALOG` so every TableTop Beamer user can download both the add-on and its weights without authentication. (For local custom testing of private repos, TableTop Beamer falls back to local `gh release download` when available.)
+5. **Camera vision models (`cameraModels` / `camera-models.json`):** Add-ons that use TableTop Beamer's managed board vision daemon (such as Nemesis) declare `repository: "<owner>/<repo>"` on their add-on manifest and/or on each `cameraModels` entry / checkpoint. TableTop Beamer downloads `.onnx` / `.pth` camera weights directly from `https://github.com/<owner>/<repo>/releases/download/<releaseTag>/<fileName>` with SHA-256 verification and resolves optional adapter files (`pieceReview`, `detailAdapter`, `markerAppearance`) directly from the add-on folder first.
+6. **Public releases required for catalog registration:** Keep the add-on's GitHub Releases public before submitting a PR to `EXTENSION_CATALOG` so every TableTop Beamer user can download both the add-on and its weights without authentication. (For local custom testing of private repos, TableTop Beamer falls back to local `gh release download` when available.)
+
+### Uninstall Cleanup vs. Preserved Settings & Alignment Profiles
+
+When a user removes an installed add-on in **Settings -> Add-ons**:
+
+- **Deleted automatically:**
+  - Add-on code (`extensions/<id>/`, or imported board/assets for Board Package add-ons)
+  - Declarative SDK model weights in `extensions/<id>-data/models/`, tracked files listed in `extensions/<id>-data/.ttb-models-state.json`, and `.ttb-models-state.json` itself
+  - Downloaded `.vision/<fileName>` camera model checkpoints owned exclusively by that add-on (after stopping the managed vision daemon first so file handles are released cleanly)
+  - Any custom local model-weight stores cleaned up by the add-on's optional `onUninstall(hostApi)` hook (e.g. Wargame / RPG's `config/ai-models/weights/`)
+- **Always preserved:**
+  - All projector alignment & calibration profiles (`config/projection-profiles.json`, `config/runtime-active-grid.json`)
+  - All settings and local user overrides (`config/global-defaults.json`, `config/boards/<id>.json`, `config/runtime-xeno-ai.json`, `.vision/settings.json`, `.vision/venv/`, `config/ai-credentials.local.json`)
+  - Non-model user data inside `extensions/<id>-data/` (and user media such as `config/battlemaps/`)
+  - External local Git repository folders added via **+ Local folder**
+- **Updates never delete weights:** Updating an add-on replaces only its code, reuses matching cached weights, and **never** calls `onUninstall(hostApi)`.
 
 ### Official Catalog Registration, `main`-Branch Updates & Local Testing
 
@@ -523,4 +545,4 @@ Before opening a PR to register an add-on (Board Package or SDK Add-on) in `EXTE
      - Verify header, Dark/Light theme toggle, `Dashboard | Settings` navigation, and `Camera / Projection / Audio` tools stay intact.
      - Switch to **Wargame / RPG** or **Nemesis** and back to your add-on board — verify camera streams, mics, workers, and timers stop cleanly and remount cleanly.
      - Verify `/extensions/<id>/index.mjs` and `/extensions/<id>-data/...` return `404`.
-     - Remove / delete under **Settings -> Add-ons** — verify the board disappears from the Boards dropdown and `extensions/<id>-data/` is preserved.
+     - Remove / delete under **Settings -> Add-ons** — verify the board disappears from the Boards dropdown, downloaded model weights are deleted, and user settings, non-model data in `extensions/<id>-data/`, and alignment profiles are preserved.

@@ -1304,9 +1304,12 @@ function initDashboardExtensionsHost() {
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({ removedBoardId });
+      const weightsCount = Number(data?.weightsRemovedCount) || 0;
       setStatus(data.kind === "board-package" || item.kind === "board-package"
-        ? `${item.name} removed from Boards.`
-        : `${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
+        ? `${item.name} removed. Alignment profiles and global settings were kept.`
+        : (weightsCount > 0
+          ? `${item.name} removed (${weightsCount} model ${weightsCount === 1 ? "weight" : "weights"} deleted; settings and alignment profiles were kept).`
+          : `${item.name} removed. Settings and alignment profiles were kept.`));
     } catch (err) {
       const msg = err?.message || String(err);
       state.errorsById.set(item.id, msg);

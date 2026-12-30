@@ -344,6 +344,13 @@ const extensionInstaller = createExtensionInstaller({
   localCatalogPath: LOCAL_EXTENSIONS_CATALOG_PATH,
   extensionHost: platformExtensionHost,
   boardPackageAdapter: boardPackageAddonAdapter,
+  onBeforeUninstall: async ({ cameraModelIds = [] } = {}) => {
+    if (cameraModelIds.some(mid => managedVision.manages(mid))) {
+      managedVision.configure({ enabled: false });
+      // Brief pause so Windows releases open file handles on .onnx weights before unlink
+      await new Promise(r => setTimeout(r, 200));
+    }
+  },
 });
 void platformExtensionHost.discoverDirectory().then(() => {
   syncCameraStreamModeForBoard();

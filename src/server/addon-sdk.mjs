@@ -374,8 +374,9 @@ function normalizeAddonDefaultAnimations(addonId, boardId, rawDefaults) {
   return out;
 }
 
-export function defineAddonCameraModels(rawModels) {
+export function defineAddonCameraModels(rawModels, { repository = "" } = {}) {
   if (!Array.isArray(rawModels) || rawModels.length === 0) return [];
+  const defaultRepo = typeof repository === "string" && REPO_RE.test(repository.trim()) ? repository.trim() : "";
   const out = [];
   const seen = new Set();
   for (let i = 0; i < Math.min(rawModels.length, 8); i += 1) {
@@ -386,15 +387,24 @@ export function defineAddonCameraModels(rawModels) {
       : "";
     if (!mid || seen.has(mid)) continue;
     seen.add(mid);
+    const modelRepo = typeof m.repository === "string" && REPO_RE.test(m.repository.trim())
+      ? m.repository.trim()
+      : defaultRepo;
     const classes = Array.isArray(m.classes)
       ? [...new Set(m.classes.map(c => String(c || "").trim()).filter(Boolean))].slice(0, 128)
       : [];
     const checkpoints = Array.isArray(m.checkpoints)
-      ? m.checkpoints.filter(c => c && typeof c === "object").map(c => ({ ...c }))
+      ? m.checkpoints.filter(c => c && typeof c === "object").map(c => {
+        const cpRepo = typeof c.repository === "string" && REPO_RE.test(c.repository.trim())
+          ? c.repository.trim()
+          : modelRepo;
+        return { ...c, ...(cpRepo ? { repository: cpRepo } : {}) };
+      })
       : [];
     out.push({
       id: mid,
       name: String(m.name || mid).trim().slice(0, 80),
+      ...(modelRepo ? { repository: modelRepo } : {}),
       ...(m.effectAliases && typeof m.effectAliases === "object" ? { effectAliases: m.effectAliases } : {}),
       classes,
       checkpoints,
@@ -860,14 +870,22 @@ export function defineAddon(spec) {
     name: spec.name.trim(),
     legacySettingsModule: spec.settingsModule,
   });
+  const repo = typeof spec.repository === "string" && REPO_RE.test(spec.repository.trim())
+    ? spec.repository.trim()
+    : "";
   const models = defineAddonModels(id, spec.models, {
-    repository: typeof spec.repository === "string" ? spec.repository : "",
+    repository: repo,
   });
-  const cameraModels = defineAddonCameraModels(spec.cameraModels);
+  const cameraModels = defineAddonCameraModels(spec.cameraModels, {
+    repository: repo,
+  });
   const outputModule = normalizeAddonRoutePath(id, spec.outputModule ?? spec.outputScript);
   const outputAudioModule = normalizeAddonRoutePath(id, spec.outputAudioModule);
   const bootModules = Array.isArray(spec.bootModules)
     ? [...new Set(spec.bootModules.map(p => normalizeAddonRoutePath(id, p)).filter(Boolean))]
+    : [];
+  const outputBootModules = Array.isArray(spec.outputBootModules)
+    ? [...new Set(spec.outputBootModules.map(p => normalizeAddonRoutePath(id, p)).filter(Boolean))]
     : [];
   const rawPreview = typeof spec.previewImage === "string" ? spec.previewImage.trim() : "";
   const previewImage = (rawPreview && !rawPreview.includes("..") && (rawPreview.startsWith(`/extensions/${id}/`) || rawPreview.startsWith("/config/boards/assets/")))
@@ -900,6 +918,7 @@ export function defineAddon(spec) {
     ...(aiFeatures.length ? { aiFeatures } : {}),
     category: String(spec.category || "game").slice(0, 32),
     ...(previewImage ? { previewImage } : {}),
+    ...(repo ? { repository: repo } : {}),
     actions: Array.isArray(spec.actions) ? spec.actions : [],
     board,
     ...(boards.length > 0 ? { boards } : {}),
@@ -907,6 +926,7 @@ export function defineAddon(spec) {
     models,
     ...(cameraModels.length > 0 ? { cameraModels } : {}),
     ...(bootModules.length > 0 ? { bootModules } : {}),
+    ...(outputBootModules.length > 0 ? { outputBootModules } : {}),
     dashboardModule: normalizeAddonRoutePath(id, spec.dashboardModule),
     settingsModule: settings?.board ?? normalizeAddonRoutePath(id, spec.settingsModule),
     outputModule,
@@ -917,6 +937,7 @@ export function defineAddon(spec) {
     ...(typeof spec.handleRequest === "function" ? { handleRequest: spec.handleRequest } : {}),
     ...(typeof spec.init === "function" ? { init: spec.init } : {}),
     ...(typeof spec.dispose === "function" ? { dispose: spec.dispose } : {}),
+    ...(typeof spec.onUninstall === "function" ? { onUninstall: spec.onUninstall } : {}),
   };
 }
 

@@ -12,13 +12,14 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { extract } from "tar";
 import {
+  defineAddonCameraModels,
   defineAddonModels,
   getAddonDataDir,
   GITHUB_RELEASE_ASSET_URL_RE,
@@ -26,6 +27,7 @@ import {
   resolveAddonModelPath,
   resolveAddonModelUrl,
 } from "./addon-sdk.mjs";
+import { cleanupCameraModelWeights } from "./managed-vision.mjs";
 import {
   BOARD_PACKAGE_SCHEMA,
   BOARD_PACKAGE_STATE_FILE,
@@ -803,6 +805,7 @@ export function createExtensionInstaller({
   extensionsDir = path.join(rootDir, "extensions"),
   extensionHost,
   boardPackageAdapter = null,
+  onBeforeUninstall = null,
   catalog = EXTENSION_CATALOG,
   localCatalogPath = path.join(rootDir, "config", "extensions.local.json"),
   fetcher = fetch,
@@ -1829,6 +1832,118 @@ export function createExtensionInstaller({
     return promise;
   }
 
+  async function loadDeclaredCameraModelsFromDir(addonDir) {
+    const modelsJsonPath = path.join(addonDir, "camera-models.json");
+    const st = await pathStat(modelsJsonPath);
+    if (!st?.isFile()) return [];
+    try {
+      const parsed = JSON.parse(await readFile(modelsJsonPath, "utf8"));
+      return defineAddonCameraModels(parsed?.models || []);
+    } catch {
+      return [];
+    }
+  }
+
+  async function removeAddonModelWeights(addonId, destDir, liveExt) {
+    let removedCount = 0;
+    let removedBytes = 0;
+    const removedFiles = [];
+
+    // 1. Delete declarative SDK model weights under extensions/<id>-data/models/ (and any
+    //    tracked model fileNames in .ttb-models-state.json), preserving all other settings/data
+    //    files in extensions/<id>-data/!
+    const dataDir = getAddonDataDir(addonId, extensionsDir);
+    const dataStat = await pathStat(dataDir);
+    if (dataStat?.isDirectory()) {
+      const declaredModels = [
+        ...(Array.isArray(liveExt?.models) ? liveExt.models : []),
+        ...(await loadDeclaredModelsFromDir(destDir, addonId)),
+      ];
+      const savedState = await readModelsState(dataDir);
+      const trackedFileNames = new Set();
+      for (const m of declaredModels) {
+        if (m?.fileName) trackedFileNames.add(m.fileName);
+      }
+      for (const key of Object.keys(savedState || {})) {
+        if (typeof key === "string" && key.trim()) {
+          trackedFileNames.add(key.trim());
+        }
+      }
+      for (const fileName of trackedFileNames) {
+        let absPath;
+        try {
+          absPath = resolveAddonModelPath(addonId, fileName, extensionsDir);
+        } catch {
+          continue;
+        }
+        const st = await pathStat(absPath);
+        if (!st?.isFile()) continue;
+        try {
+          await unlink(absPath);
+          removedCount += 1;
+          removedBytes += st.size;
+          removedFiles.push(path.relative(rootDir, absPath));
+        } catch { /* ignore */ }
+      }
+      // Also clean any remaining files inside extensions/<id>-data/models/ (dedicated weights folder)
+      const modelsSubDir = path.join(dataDir, "models");
+      const modelsSubStat = await pathStat(modelsSubDir);
+      if (modelsSubStat?.isDirectory()) {
+        try {
+          const walkCount = async (dir) => {
+            for (const ent of await readdir(dir, { withFileTypes: true })) {
+              const abs = path.join(dir, ent.name);
+              if (ent.isDirectory()) await walkCount(abs);
+              else if (ent.isFile()) {
+                const fst = await pathStat(abs);
+                removedCount += 1;
+                removedBytes += fst?.size || 0;
+                removedFiles.push(path.relative(rootDir, abs));
+              }
+            }
+          };
+          await walkCount(modelsSubDir);
+          await rm(modelsSubDir, { recursive: true, force: true });
+        } catch { /* ignore */ }
+      }
+      await unlink(path.join(dataDir, MODELS_STATE_FILE)).catch(() => {});
+      // Remove empty dataDir ONLY if completely empty (keeps settings/DBs intact!)
+      try {
+        const remaining = await readdir(dataDir);
+        if (remaining.length === 0) await rmdir(dataDir);
+      } catch { /* ignore */ }
+    }
+
+    // 2. Delete camera vision model weights (.vision/*.onnx / .pth) owned exclusively by this add-on,
+    //    preserving .vision/settings.json, .vision/venv/, and any checkpoints used by other add-ons.
+    const addonCameraModels = [
+      ...(Array.isArray(liveExt?.cameraModels) ? liveExt.cameraModels : []),
+      ...(await loadDeclaredCameraModelsFromDir(destDir)),
+    ];
+    if (addonCameraModels.length > 0) {
+      const keepFileNames = new Set();
+      for (const other of extensionHost?.list?.() || []) {
+        if (!other || other.id === addonId || !Array.isArray(other.cameraModels)) continue;
+        for (const m of other.cameraModels) {
+          if (m?.id) keepFileNames.add(`${m.id}.pth`);
+          for (const cp of Array.isArray(m?.checkpoints) ? m.checkpoints : []) {
+            if (cp?.fileName) keepFileNames.add(cp.fileName);
+          }
+        }
+      }
+      const visionCleanup = cleanupCameraModelWeights({
+        root: rootDir,
+        cameraModels: addonCameraModels,
+        keepFileNames,
+      });
+      removedCount += visionCleanup.removedFiles.length;
+      removedBytes += visionCleanup.removedBytes;
+      removedFiles.push(...visionCleanup.removedFiles);
+    }
+
+    return { removedCount, removedBytes, removedFiles };
+  }
+
   async function uninstall(rawId) {
     await extensionHost?.ensureDiscovered?.();
     const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
@@ -1868,10 +1983,26 @@ export function createExtensionInstaller({
           removed: true,
           localFolderPreserved: Boolean(localSourceState?.sourcePath),
           dataPreserved: false,
+          settingsPreserved: true,
+          profilesPreserved: true,
+          weightsRemovedCount: 0,
+          weightsRemovedBytes: 0,
           ...(cleanup ? { cleanup } : {}),
         };
       }
-      await extensionHost?.unregister?.(id);
+      const liveExt = extensionHost?.list?.().find(ext => ext.id === id) || null;
+      const diskCameraModels = await loadDeclaredCameraModelsFromDir(destDir);
+      const cameraModelIds = [...new Set([
+        ...(Array.isArray(liveExt?.cameraModels) ? liveExt.cameraModels.map(m => m?.id).filter(Boolean) : []),
+        ...diskCameraModels.map(m => m?.id).filter(Boolean),
+      ])];
+      if (typeof onBeforeUninstall === "function") {
+        try {
+          await onBeforeUninstall({ id, cameraModelIds });
+        } catch { /* best-effort */ }
+      }
+      await extensionHost?.unregister?.(id, { uninstall: true });
+      const weightCleanup = await removeAddonModelWeights(id, destDir, liveExt);
       await rm(destDir, { recursive: true, force: true });
       restartNeeded.delete(id);
       return {
@@ -1880,6 +2011,10 @@ export function createExtensionInstaller({
         removed: true,
         localFolderPreserved: Boolean(localSourceState?.sourcePath),
         dataPreserved: true,
+        settingsPreserved: true,
+        profilesPreserved: true,
+        weightsRemovedCount: weightCleanup.removedCount,
+        weightsRemovedBytes: weightCleanup.removedBytes,
       };
     } finally {
       inFlightRemove.delete(id);
@@ -2274,11 +2409,12 @@ export function createExtensionInstaller({
 
     let nextDisabled = readDisabledDeveloperAddonIds(localCatalogPath);
     let localFolderPreserved = false;
+    let uninstallResult = null;
 
     if (installedCommit || localSourceState?.copiedFromLocal) {
       // GitHub-downloaded add-on OR TT-Beamer's internal copy of an external local folder:
       // removes ONLY TT-Beamer's copy/imported board; original external local folder is NEVER touched!
-      await uninstall(id);
+      uninstallResult = await uninstall(id);
       localFolderPreserved = Boolean(localSourceState?.sourcePath);
     } else {
       // In-place local folder inside extensions/<id>/: unregister from TT-Beamer and disable auto-load
@@ -2302,6 +2438,10 @@ export function createExtensionInstaller({
       removed: true,
       localFolderPreserved,
       dataPreserved: true,
+      settingsPreserved: true,
+      profilesPreserved: true,
+      weightsRemovedCount: uninstallResult?.weightsRemovedCount || 0,
+      weightsRemovedBytes: uninstallResult?.weightsRemovedBytes || 0,
     };
   }
 
