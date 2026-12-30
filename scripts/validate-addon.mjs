@@ -107,6 +107,21 @@ export async function validateAddonDirectory(targetDir) {
     if (manifest.openPath && !manifest.board) {
       warnings.push("Standalone `openPath` add-ons are deprecated. Register a `board` + `dashboardModule` so the add-on integrates natively inside TableTop Beamer.");
     }
+    if (Array.isArray(manifest.models)) {
+      for (const m of manifest.models) {
+        if (m && typeof m === "object" && !m.sha256) {
+          warnings.push(`Model '${m.id || m.asset || m.name || "unnamed"}' does not declare a 'sha256' checksum; add a 64-char SHA-256 digest for download integrity verification.`);
+        }
+      }
+    }
+    const LARGE_MODEL_EXT_RE = /\.(?:onnx|pt|pth|safetensors|ckpt|gguf|tflite|bin)$/i;
+    for (const file of files) {
+      if (file.isSymlink || !LARGE_MODEL_EXT_RE.test(file.rel)) continue;
+      const st = await lstat(file.abs).catch(() => null);
+      if (st && st.size > 5 * 1024 * 1024) {
+        warnings.push(`Large model weight '${file.rel}' (${(st.size / (1024 * 1024)).toFixed(1)} MB) is bundled inside the repo; host it on GitHub Releases and declare it in 'models: [...]' instead.`);
+      }
+    }
 
     // Check CSS scoping for integrated stylesheets referenced by dashboardModule
     const cssFiles = files.filter(f => !f.isSymlink && f.rel.endsWith(".css") && /addon|embedded|dashboard/i.test(path.basename(f.rel)));

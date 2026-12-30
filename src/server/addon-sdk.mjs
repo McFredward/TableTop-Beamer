@@ -9,6 +9,11 @@ export const ADDON_SDK_VERSION = "1.0.0";
 
 const EXTENSION_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const ADDON_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SAFE_RELEASE_TAG_RE = /^[A-Za-z0-9._+-]{1,120}$/;
+const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9._-]{1,160}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+export const GITHUB_RELEASE_ASSET_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\/download\/([^/\s?#]+)\/([^/\s?#]+)$/;
 
 /**
  * Normalize an author-chosen add-on version string (e.g. "1.0.0", "2.1", "2026.12", "v1.3-beta.1").
@@ -18,6 +23,113 @@ export function normalizeAddonVersion(raw) {
   if (typeof raw !== "string" && typeof raw !== "number") return "";
   const v = String(raw).trim();
   return ADDON_VERSION_RE.test(v) ? v : "";
+}
+
+export function normalizeAddonModelFileName(raw) {
+  const cleaned = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleaned || cleaned.length > 200 || cleaned.includes("\0")) return "";
+  const parts = cleaned.split("/");
+  if (parts.some(p => !p || p === "." || p === ".." || /[\r\n]/.test(p))) return "";
+  return parts.join("/");
+}
+
+function slugifyModelId(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/\.[^.]+$/, "")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}
+
+/**
+ * Resolve a model's HTTPS GitHub Release download URL given a fallback repository.
+ */
+export function resolveAddonModelUrl(model, fallbackRepository = "") {
+  if (!model || typeof model !== "object") return "";
+  if (typeof model.url === "string" && model.url.trim()) {
+    return model.url.trim();
+  }
+  const repo = (typeof model.repository === "string" && model.repository.trim())
+    || (typeof fallbackRepository === "string" && fallbackRepository.trim())
+    || "";
+  const tag = typeof model.releaseTag === "string" ? model.releaseTag.trim() : "";
+  const asset = typeof model.asset === "string" ? model.asset.trim() : "";
+  if (REPO_RE.test(repo) && SAFE_RELEASE_TAG_RE.test(tag) && SAFE_ASSET_NAME_RE.test(asset)) {
+    return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
+  }
+  return "";
+}
+
+/**
+ * Normalize an add-on's declarative `models` list (GitHub Release weights/assets
+ * downloaded automatically into `extensions/<id>-data/` with SHA-256 verification).
+ */
+export function defineAddonModels(addonId, rawModels, { repository = "" } = {}) {
+  if (!Array.isArray(rawModels) || rawModels.length === 0) return [];
+  const defaultRepo = REPO_RE.test(String(repository || "").trim()) ? String(repository).trim() : "";
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.min(rawModels.length, 16); i += 1) {
+    const raw = rawModels[i];
+    if (!raw || typeof raw !== "object") continue;
+
+    let url = typeof raw.url === "string" ? raw.url.trim() : "";
+    let repo = typeof raw.repository === "string" && REPO_RE.test(raw.repository.trim())
+      ? raw.repository.trim()
+      : defaultRepo;
+    let releaseTag = typeof raw.releaseTag === "string" && SAFE_RELEASE_TAG_RE.test(raw.releaseTag.trim())
+      ? raw.releaseTag.trim()
+      : "";
+    let asset = typeof raw.asset === "string" && SAFE_ASSET_NAME_RE.test(raw.asset.trim())
+      ? raw.asset.trim()
+      : "";
+
+    if (url) {
+      const m = GITHUB_RELEASE_ASSET_URL_RE.exec(url);
+      if (m) {
+        if (!repo) repo = m[1];
+        if (!releaseTag) {
+          try { releaseTag = decodeURIComponent(m[2]); } catch { releaseTag = m[2]; }
+        }
+        if (!asset) {
+          try { asset = decodeURIComponent(m[3]); } catch { asset = m[3]; }
+        }
+      }
+    } else if (repo && releaseTag && asset) {
+      url = `https://github.com/${repo}/releases/download/${encodeURIComponent(releaseTag)}/${encodeURIComponent(asset)}`;
+    }
+
+    const fileName = normalizeAddonModelFileName(raw.fileName || asset || "");
+    if (!fileName) continue;
+    const baseId = typeof raw.id === "string" && EXTENSION_ID_RE.test(raw.id.trim().toLowerCase())
+      ? raw.id.trim().toLowerCase()
+      : (slugifyModelId(asset || fileName || raw.name) || `model-${i + 1}`);
+    if (seen.has(baseId)) continue;
+    seen.add(baseId);
+
+    const name = typeof raw.name === "string" && raw.name.trim()
+      ? raw.name.trim().slice(0, 80)
+      : (asset || baseId);
+    const sha256Raw = typeof raw.sha256 === "string" ? raw.sha256.trim().toLowerCase() : "";
+    const sha256 = SHA256_HEX_RE.test(sha256Raw) ? sha256Raw : "";
+    const sizeNum = Number(raw.sizeBytes);
+    const sizeBytes = Number.isFinite(sizeNum) && sizeNum > 0 ? Math.round(sizeNum) : null;
+
+    out.push({
+      id: baseId,
+      name,
+      ...(repo ? { repository: repo } : {}),
+      ...(releaseTag ? { releaseTag } : {}),
+      ...(asset ? { asset } : {}),
+      ...(url ? { url } : {}),
+      fileName,
+      ...(sha256 ? { sha256 } : {}),
+      ...(sizeBytes ? { sizeBytes } : {}),
+      required: raw.required !== false,
+    });
+  }
+  return out;
 }
 const ALLOWED_SETTINGS_TABS = new Set([
   "board",
@@ -254,6 +366,65 @@ export function validateAddonManifest(raw) {
     }
   }
 
+  if (raw.models !== undefined && raw.models !== null) {
+    if (!Array.isArray(raw.models)) {
+      errors.push("`models` must be an array of GitHub Release model descriptors.");
+    } else if (raw.models.length > 16) {
+      errors.push("`models` cannot declare more than 16 entries.");
+    } else {
+      const seenModelIds = new Set();
+      for (let i = 0; i < raw.models.length; i += 1) {
+        const m = raw.models[i];
+        const prefix = `models[${i}]`;
+        if (!m || typeof m !== "object") {
+          errors.push(`\`${prefix}\` must be an object.`);
+          continue;
+        }
+        if (m.id !== undefined) {
+          const mid = String(m.id || "").trim().toLowerCase();
+          if (!EXTENSION_ID_RE.test(mid)) {
+            errors.push(`\`${prefix}.id\` must be lowercase alphanumeric + hyphens.`);
+          } else if (seenModelIds.has(mid)) {
+            errors.push(`Duplicate model id '${mid}' in \`models\`.`);
+          } else {
+            seenModelIds.add(mid);
+          }
+        }
+        if (m.repository !== undefined && !REPO_RE.test(String(m.repository || "").trim())) {
+          errors.push(`\`${prefix}.repository\` must be in 'owner/repo' format.`);
+        }
+        const hasUrl = typeof m.url === "string" && m.url.trim().length > 0;
+        const hasReleasePair = Boolean(m.releaseTag || m.asset);
+        if (hasUrl) {
+          if (!GITHUB_RELEASE_ASSET_URL_RE.test(m.url.trim())) {
+            errors.push(`\`${prefix}.url\` must be a GitHub Release download URL ('https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>').`);
+          }
+        } else if (hasReleasePair) {
+          if (!SAFE_RELEASE_TAG_RE.test(String(m.releaseTag || "").trim())) {
+            errors.push(`\`${prefix}.releaseTag\` must be a valid GitHub Release tag (e.g. 'v1.0.0').`);
+          }
+          if (!SAFE_ASSET_NAME_RE.test(String(m.asset || "").trim())) {
+            errors.push(`\`${prefix}.asset\` must be a valid release asset filename (e.g. 'model.onnx').`);
+          }
+        } else {
+          errors.push(`\`${prefix}\` must specify either \`releaseTag\` + \`asset\` or a GitHub Release \`url\`.`);
+        }
+        if (m.fileName !== undefined && !normalizeAddonModelFileName(m.fileName)) {
+          errors.push(`\`${prefix}.fileName\` must be a safe relative path inside extensions/<id>-data/.`);
+        }
+        if (m.sha256 !== undefined && m.sha256 !== "" && !SHA256_HEX_RE.test(String(m.sha256).trim().toLowerCase())) {
+          errors.push(`\`${prefix}.sha256\` must be a 64-character lowercase hex SHA-256 digest.`);
+        }
+        if (m.sizeBytes !== undefined && m.sizeBytes !== null) {
+          const sz = Number(m.sizeBytes);
+          if (!Number.isFinite(sz) || sz <= 0) {
+            errors.push(`\`${prefix}.sizeBytes\` must be a positive number.`);
+          }
+        }
+      }
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -271,6 +442,9 @@ export function defineAddon(spec) {
     name: spec.name.trim(),
     legacySettingsModule: spec.settingsModule,
   });
+  const models = defineAddonModels(id, spec.models, {
+    repository: typeof spec.repository === "string" ? spec.repository : "",
+  });
   const outputModule = normalizeAddonRoutePath(id, spec.outputModule ?? spec.outputScript);
   return {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
@@ -282,6 +456,7 @@ export function defineAddon(spec) {
     actions: Array.isArray(spec.actions) ? spec.actions : [],
     board,
     settings,
+    models,
     dashboardModule: normalizeAddonRoutePath(id, spec.dashboardModule),
     settingsModule: settings?.board ?? normalizeAddonRoutePath(id, spec.settingsModule),
     outputModule,
@@ -303,6 +478,24 @@ export function getAddonDataDir(addonId, extensionsDir = path.join(process.cwd()
     throw new Error(`Invalid add-on id '${addonId}'.`);
   }
   return path.join(extensionsDir, `${addonId}-data`);
+}
+
+/**
+ * Resolve the absolute on-disk path for a declared model file inside `extensions/<id>-data/`.
+ * Rejects path traversal outside the add-on's data directory.
+ */
+export function resolveAddonModelPath(addonId, modelOrFileName, extensionsDir = path.join(process.cwd(), "extensions")) {
+  const dataDir = path.resolve(getAddonDataDir(addonId, extensionsDir));
+  const rawFile = typeof modelOrFileName === "string" ? modelOrFileName : modelOrFileName?.fileName;
+  const rel = normalizeAddonModelFileName(rawFile);
+  if (!rel) {
+    throw new Error(`Invalid model fileName '${rawFile || ""}'.`);
+  }
+  const resolved = path.resolve(dataDir, rel);
+  if (!resolved.startsWith(dataDir + path.sep)) {
+    throw new Error(`Model fileName escapes add-on data directory: '${rel}'.`);
+  }
+  return resolved;
 }
 
 /**

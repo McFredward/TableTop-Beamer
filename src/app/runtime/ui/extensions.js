@@ -193,6 +193,10 @@ function initDashboardExtensionsHost() {
   const customFormEl = document.getElementById("addon-custom-form");
   const customUrlInput = document.getElementById("addon-custom-url");
   const customRefInput = document.getElementById("addon-custom-ref");
+  const customProgressWrap = document.getElementById("addon-custom-progress-wrap");
+  const customProgressLabelEl = document.getElementById("addon-custom-progress-label");
+  const customProgressDetailEl = document.getElementById("addon-custom-progress-detail");
+  const customProgressBarEl = document.getElementById("addon-custom-progress");
   const customDialogStatusEl = document.getElementById("addon-custom-dialog-status");
   const customCancelBtn = document.getElementById("addon-custom-cancel");
   const customSubmitBtn = document.getElementById("addon-custom-submit");
@@ -206,6 +210,7 @@ function initDashboardExtensionsHost() {
   const state = {
     extensions: [],
     available: [],
+    activeProgress: null,
     localClient: false,
     canRestart: false,
     bootId: null,
@@ -213,6 +218,7 @@ function initDashboardExtensionsHost() {
     errorsById: new Map(),
     armedRemoveId: null,
     armTimer: null,
+    progressPollTimer: null,
     loadedOnce: false,
     activeBoard: null,
     mounted: null, // { addonId, boardId, moduleUrl, sdk, cleanup, settingsCleanup }
@@ -221,9 +227,93 @@ function initDashboardExtensionsHost() {
     registeredAiTabs: new Map(), // moduleId -> { addonId, moduleUrl }
     updatePromptShownKey: "",
     updatePopupBusy: false,
+    updatePopupTargetId: null,
     addingCustom: false,
     restarting: false,
   };
+
+  function formatProgressDetail(progress) {
+    if (!progress) return "";
+    const parts = [];
+    if (Number.isFinite(progress.percent)) parts.push(`${Math.max(0, Math.min(100, Math.round(progress.percent)))}%`);
+    if (progress.detail) parts.push(progress.detail);
+    return parts.join(" · ");
+  }
+
+  function renderCustomDialogProgress() {
+    if (!customProgressWrap) return;
+    if (!state.addingCustom) {
+      customProgressWrap.hidden = true;
+      return;
+    }
+    const prog = state.activeProgress;
+    customProgressWrap.hidden = false;
+    if (customProgressLabelEl) {
+      customProgressLabelEl.textContent = prog?.label || "Resolving and installing…";
+    }
+    if (customProgressDetailEl) {
+      customProgressDetailEl.textContent = formatProgressDetail(prog);
+    }
+    if (customProgressBarEl) {
+      if (Number.isFinite(prog?.percent)) {
+        customProgressBarEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+      } else {
+        customProgressBarEl.removeAttribute("value");
+      }
+    }
+  }
+
+  function syncUpdateDialogProgress() {
+    if (!state.updatePopupBusy || !state.updatePopupTargetId) return;
+    const entry = state.available.find(e => e.id === state.updatePopupTargetId);
+    const prog = entry?.progress || (state.activeProgress?.id === state.updatePopupTargetId ? state.activeProgress : null);
+    if (!prog) return;
+    if (updateStatusEl) {
+      const detail = formatProgressDetail(prog);
+      updateStatusEl.textContent = detail ? `${prog.label} (${detail})` : prog.label;
+    }
+    if (updateProgressEl) {
+      updateProgressEl.hidden = false;
+      if (Number.isFinite(prog.percent)) {
+        updateProgressEl.value = Math.max(0, Math.min(100, Math.round(prog.percent)));
+      } else {
+        updateProgressEl.removeAttribute("value");
+      }
+    }
+  }
+
+  function syncProgressPolling() {
+    const needsPoll = Boolean(
+      state.addingCustom
+      || state.updatePopupBusy
+      || state.busyIds.size > 0
+      || state.available.some(e => Boolean(e?.installing || e?.downloadingModels || e?.progress)),
+    );
+    if (needsPoll && !state.progressPollTimer) {
+      state.progressPollTimer = window.setInterval(() => {
+        void pollProgressOnce();
+      }, 450);
+    } else if (!needsPoll && state.progressPollTimer) {
+      clearInterval(state.progressPollTimer);
+      state.progressPollTimer = null;
+    }
+  }
+
+  async function pollProgressOnce() {
+    try {
+      const response = await fetch("/api/platform/extensions", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data?.available)) state.available = data.available;
+      state.activeProgress = data?.activeProgress || null;
+      renderCustomDialogProgress();
+      syncUpdateDialogProgress();
+      renderAddonsList();
+      syncProgressPolling();
+    } catch {
+      // Transient error during restart; ignore
+    }
+  }
 
   const updateDialog = document.getElementById("addon-update-dialog");
   const updateTitleEl = document.getElementById("addon-update-title");
@@ -419,6 +509,8 @@ function initDashboardExtensionsHost() {
     const failures = [];
     for (let i = 0; i < targets.length; i++) {
       const item = targets[i];
+      state.updatePopupTargetId = item.id;
+      syncProgressPolling();
       if (updateStatusEl) {
         updateStatusEl.textContent = targets.length > 1
           ? `Updating ${item.name || item.id} (${i + 1}/${targets.length})…`
@@ -434,6 +526,8 @@ function initDashboardExtensionsHost() {
         failures.push(`${item.name || item.id}: ${err?.message || err}`);
       }
     }
+    state.updatePopupTargetId = null;
+    syncProgressPolling();
 
     if (failures.length) {
       state.updatePopupBusy = false;
@@ -844,8 +938,12 @@ function initDashboardExtensionsHost() {
         localOverride: Boolean(entry.localOverride),
         installing: Boolean(entry.installing || state.busyIds.get(entry.id) === "installing"),
         updating: Boolean(state.busyIds.get(entry.id) === "updating"),
+        downloadingModels: Boolean(entry.downloadingModels || state.busyIds.get(entry.id) === "downloading-models"),
         refreshing: Boolean(state.busyIds.get(entry.id) === "refreshing"),
         removing: Boolean(entry.removing || state.busyIds.get(entry.id) === "removing"),
+        progress: entry.progress || null,
+        models: Array.isArray(entry.models) ? entry.models : [],
+        missingRequiredModels: Number(entry.missingRequiredModels) || 0,
         boardId: live?.board?.id || entry.boardId || null,
         boardName: live?.board?.name || entry.boardName || entry.name || entry.id,
         inCatalog: true,
@@ -876,7 +974,11 @@ function initDashboardExtensionsHost() {
         localOverride: false,
         installing: false,
         updating: false,
+        downloadingModels: Boolean(state.busyIds.get(ext.id) === "downloading-models"),
         removing: false,
+        progress: null,
+        models: Array.isArray(ext.models) ? ext.models : [],
+        missingRequiredModels: 0,
         boardId: ext.board?.id || null,
         boardName: ext.board?.name || ext.name || ext.id,
         inCatalog: false,
@@ -1013,9 +1115,52 @@ function initDashboardExtensionsHost() {
         card.append(desc);
       }
 
+      const activeItemProgress = item.progress
+        || (item.installing || item.updating || item.downloadingModels
+          ? {
+            label: item.downloadingModels
+              ? `Downloading models for ${item.name}…`
+              : (item.updating ? `Updating ${item.name}…` : `Installing ${item.name}…`),
+            detail: "",
+            percent: null,
+          }
+          : null);
+      if (activeItemProgress) {
+        const progBox = document.createElement("div");
+        progBox.className = "addon-install-progress";
+        const progHead = document.createElement("div");
+        progHead.className = "addon-install-progress-head";
+        const progLabel = document.createElement("span");
+        progLabel.className = "addon-install-progress-label";
+        progLabel.textContent = activeItemProgress.label || "Working…";
+        const progDetail = document.createElement("span");
+        progDetail.className = "addon-install-progress-detail";
+        progDetail.textContent = formatProgressDetail(activeItemProgress);
+        progHead.append(progLabel, progDetail);
+        const bar = document.createElement("progress");
+        bar.max = 100;
+        if (Number.isFinite(activeItemProgress.percent)) {
+          bar.value = Math.max(0, Math.min(100, Math.round(activeItemProgress.percent)));
+        }
+        progBox.append(progHead, bar);
+        card.append(progBox);
+      }
+
+      if (item.models.length > 0 && item.installed) {
+        const readyCount = item.models.filter(m => m.installed).length;
+        const modelsNote = document.createElement("p");
+        modelsNote.className = item.missingRequiredModels > 0
+          ? "addon-models-note is-missing"
+          : "addon-models-note";
+        modelsNote.textContent = item.missingRequiredModels > 0
+          ? `Models: ${readyCount}/${item.models.length} downloaded (${item.missingRequiredModels} required missing)`
+          : `Models ready (${readyCount}/${item.models.length} in extensions/${item.id}-data/)`;
+        card.append(modelsNote);
+      }
+
       const actions = document.createElement("div");
       actions.className = "addon-card-actions";
-      const isBusy = item.installing || item.updating || item.refreshing || item.removing || state.restarting;
+      const isBusy = item.installing || item.updating || item.downloadingModels || item.refreshing || item.removing || state.restarting;
 
       if (item.update && item.managed && !item.restartRequired) {
         const updateBtn = document.createElement("button");
@@ -1075,6 +1220,17 @@ function initDashboardExtensionsHost() {
         installBtn.textContent = item.installing ? "Installing…" : "Install";
         installBtn.addEventListener("click", () => void triggerInstall(item, false));
         actions.append(installBtn);
+      }
+
+      if (item.installed && item.models.length > 0 && item.models.some(m => !m.installed) && state.localClient) {
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = item.missingRequiredModels > 0 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        dlBtn.dataset.addonAction = "download-models";
+        dlBtn.disabled = isBusy;
+        dlBtn.textContent = item.downloadingModels ? "Downloading models…" : "Download models";
+        dlBtn.addEventListener("click", () => void triggerDownloadModels(item));
+        actions.append(dlBtn);
       }
 
       if (item.localOverride && !item.update && !item.restartRequired && item.repository && state.localClient) {
@@ -1190,13 +1346,16 @@ function initDashboardExtensionsHost() {
       const data = await response.json();
       state.extensions = Array.isArray(data?.extensions) ? data.extensions : [];
       state.available = Array.isArray(data?.available) ? data.available : [];
+      state.activeProgress = data?.activeProgress || null;
       state.localClient = Boolean(data?.localClient);
       state.canRestart = Boolean(data?.canRestart);
       if (typeof data?.bootId === "string" && data.bootId) state.bootId = data.bootId;
       state.loadedOnce = true;
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
+      renderCustomDialogProgress();
       renderAddonsList();
+      syncProgressPolling();
       maybePromptAddonUpdates();
       await syncMountedAddonForBoard(window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || state.activeBoard);
     } catch (err) {
@@ -1213,6 +1372,7 @@ function initDashboardExtensionsHost() {
     state.busyIds.set(item.id, isUpdate ? "updating" : "installing");
     setStatus(isUpdate ? `Updating ${item.name}…` : `Downloading and installing ${item.name}…`);
     renderAddonsList();
+    syncProgressPolling();
 
     try {
       const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/install`, {
@@ -1226,6 +1386,7 @@ function initDashboardExtensionsHost() {
       }
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({
@@ -1238,9 +1399,12 @@ function initDashboardExtensionsHost() {
       } else {
         const loaded = state.extensions.find(e => e.id === item.id);
         const hasBoard = Boolean(loaded?.board || data.boardId);
+        const modelSuffix = data.modelsDownloaded > 0
+          ? ` (${data.modelsDownloaded} ${data.modelsDownloaded === 1 ? "model" : "models"} downloaded)`
+          : "";
         setStatus(hasBoard
-          ? `${item.name} ${isUpdate ? "updated" : "installed"} — now selectable under Boards.`
-          : `${item.name} is ready.`);
+          ? `${item.name} ${isUpdate ? "updated" : "installed"}${modelSuffix} — now selectable under Boards.`
+          : `${item.name} is ready${modelSuffix}.`);
       }
       return data;
     } catch (err) {
@@ -1253,6 +1417,42 @@ function initDashboardExtensionsHost() {
       state.busyIds.delete(item.id);
       syncAddonsTabUpdateBadge();
       renderAddonsList();
+      syncProgressPolling();
+    }
+  }
+
+  async function triggerDownloadModels(item) {
+    if (state.busyIds.has(item.id)) return;
+    state.errorsById.delete(item.id);
+    state.busyIds.set(item.id, "downloading-models");
+    setStatus(`Downloading models for ${item.name}…`);
+    renderAddonsList();
+    syncProgressPolling();
+    try {
+      const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/models/download`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ includeOptional: true }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Model download failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
+      const dl = Number(data.downloaded) || 0;
+      setStatus(dl > 0
+        ? `Downloaded ${dl} ${dl === 1 ? "model" : "models"} for ${item.name}.`
+        : `All models for ${item.name} are already up to date.`);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      state.errorsById.set(item.id, msg);
+      setStatus(msg, true);
+    } finally {
+      state.busyIds.delete(item.id);
+      renderAddonsList();
+      syncProgressPolling();
     }
   }
 
@@ -1412,8 +1612,17 @@ function initDashboardExtensionsHost() {
     const ref = (customRefInput?.value || "").trim();
     if (!url) return;
     state.addingCustom = true;
-    setCustomDialogStatus(`Resolving and installing from ${url}…`);
+    state.activeProgress = {
+      id: "__custom__",
+      stage: "resolving",
+      label: `Resolving ${url}…`,
+      detail: "",
+      percent: null,
+    };
+    setCustomDialogStatus("");
+    renderCustomDialogProgress();
     renderAddonsList();
+    syncProgressPolling();
     try {
       const response = await fetch("/api/platform/extensions/custom", {
         method: "POST",
@@ -1426,6 +1635,7 @@ function initDashboardExtensionsHost() {
       }
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
+      state.activeProgress = null;
       if (customUrlInput) customUrlInput.value = "";
       if (customRefInput) customRefInput.value = "";
       setCustomDialogStatus("");
@@ -1434,18 +1644,24 @@ function initDashboardExtensionsHost() {
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog();
       const name = data?.entry?.name || data?.id || "Add-on";
+      const modelSuffix = data.modelsDownloaded > 0
+        ? ` (${data.modelsDownloaded} ${data.modelsDownloaded === 1 ? "model" : "models"} downloaded)`
+        : "";
       if (data.restartRequired && state.canRestart) {
         await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
       } else if (data.restartRequired) {
-        setStatus(`${name} updated locally. Restart TableTop Beamer to apply.`);
+        setStatus(`${name} updated locally${modelSuffix}. Restart TableTop Beamer to apply.`);
       } else {
-        setStatus(`${name} added locally and installed — now selectable under Boards.`);
+        setStatus(`${name} added locally and installed${modelSuffix} — now selectable under Boards.`);
       }
     } catch (err) {
       setCustomDialogStatus(err?.message || String(err), true);
     } finally {
       state.addingCustom = false;
+      state.activeProgress = null;
+      renderCustomDialogProgress();
       renderAddonsList();
+      syncProgressPolling();
     }
   });
 

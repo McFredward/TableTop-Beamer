@@ -1564,6 +1564,13 @@
         <input id="addon-custom-ref" type="text" autocomplete="off" spellcheck="false"
           placeholder="main" />
       </label>
+      <div id="addon-custom-progress-wrap" class="addon-install-progress" hidden>
+        <div class="addon-install-progress-head">
+          <span id="addon-custom-progress-label" class="addon-install-progress-label">Preparing…</span>
+          <span id="addon-custom-progress-detail" class="addon-install-progress-detail"></span>
+        </div>
+        <progress id="addon-custom-progress" max="100" aria-label="Add-on installation progress"></progress>
+      </div>
       <p id="addon-custom-dialog-status" class="addon-custom-dialog-status" role="status" aria-live="polite" hidden></p>
       <div class="app-update-actions">
         <button id="addon-custom-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>

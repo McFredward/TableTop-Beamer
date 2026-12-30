@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1505,6 +1506,255 @@ test("mandatory author-chosen add-on version is enforced for both SDK and Board 
       (err) => err?.statusCode === 422 && /version/i.test(err.message),
     );
   } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("declarative SDK GitHub Release models validate, download with live progress + SHA-256, cache across updates, and support on-demand download", async () => {
+  const modelV1 = Buffer.alloc(64 * 1024, 0x41);
+  const modelV2 = Buffer.alloc(96 * 1024, 0x42);
+  const optModel = Buffer.from("OPTIONAL_WEIGHTS_DATA");
+  const shaV1 = createHash("sha256").update(modelV1).digest("hex");
+  const shaV2 = createHash("sha256").update(modelV2).digest("hex");
+  const shaOpt = createHash("sha256").update(optModel).digest("hex");
+
+  // 1. Manifest validation: accepts releaseTag+asset and GitHub Release URL; rejects non-GitHub URL, traversal, bad sha256
+  const validManifest = validateAddonManifest({
+    id: "vision-demo",
+    name: "Vision Demo",
+    version: "1.0.0",
+    models: [
+      { id: "detector", name: "Detector ONNX", releaseTag: "v1.0.0", asset: "detector.onnx", fileName: "models/detector.onnx", sha256: shaV1, sizeBytes: modelV1.length },
+      { id: "extra", name: "Extra Classifier", url: "https://github.com/acme/vision-demo/releases/download/v1.0.0/extra.onnx", sha256: shaOpt, required: false },
+    ],
+    handleAction: async () => ({ ok: true }),
+  });
+  assert.equal(validManifest.ok, true, validManifest.errors.join("; "));
+
+  const badModelUrl = validateAddonManifest({
+    id: "vision-demo",
+    name: "Vision Demo",
+    version: "1.0.0",
+    models: [{ id: "bad", url: "https://evil.example.com/model.onnx", sha256: shaV1 }],
+    handleAction: async () => ({}),
+  });
+  assert.equal(badModelUrl.ok, false);
+  assert.ok(badModelUrl.errors.some(e => e.includes("GitHub Release download URL")));
+
+  const badModelFields = validateAddonManifest({
+    id: "vision-demo",
+    name: "Vision Demo",
+    version: "1.0.0",
+    models: [
+      { id: "m1", releaseTag: "v1.0.0", asset: "a.onnx", fileName: "../escape.onnx", sha256: "not-a-sha" },
+    ],
+    handleAction: async () => ({}),
+  });
+  assert.equal(badModelFields.ok, false);
+  assert.ok(badModelFields.errors.some(e => e.includes("fileName")));
+  assert.ok(badModelFields.errors.some(e => e.includes("sha256")));
+
+  // 2. End-to-end install with GitHub Release model download, progress reporting, hostApi.getModelPath, cache skip, update, and SHA mismatch guard
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-models-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const makeAddonTar = async (label, { version, releaseTag, detectorSha, detectorSize, extraRequired = false }) => {
+      const tarPath = await buildTarball(tmp, {
+        "index.mjs": `
+          export default {
+            id: "vision-demo",
+            name: "Vision Demo",
+            version: "${version}",
+            models: [
+              {
+                id: "detector",
+                name: "Detector ONNX",
+                releaseTag: "${releaseTag}",
+                asset: "detector.onnx",
+                fileName: "models/detector.onnx",
+                sha256: "${detectorSha}",
+                sizeBytes: ${detectorSize},
+                required: true,
+              },
+              {
+                id: "extra",
+                name: "Extra Classifier",
+                releaseTag: "${releaseTag}",
+                asset: "extra.onnx",
+                sha256: "${shaOpt}",
+                required: ${extraRequired ? "true" : "false"},
+              },
+            ],
+            init(hostApi) {
+              globalThis.__ttbLastVisionModelPath = hostApi.getModelPath("detector");
+            },
+            async handleAction() { return { ok: true }; },
+          };
+        `,
+      }, { topDir: `vision-demo-${label}` });
+      return readFile(tarPath);
+    };
+
+    const tarV1 = await makeAddonTar("v1", { version: "1.0.0", releaseTag: "v1.0.0", detectorSha: shaV1, detectorSize: modelV1.length });
+    // v1.1.0 keeps identical detector model (must hit cache -> 0 downloads!)
+    const tarV11 = await makeAddonTar("v11", { version: "1.1.0", releaseTag: "v1.0.0", detectorSha: shaV1, detectorSize: modelV1.length });
+    // v2.0.0 bumps detector model to v2.0.0 release (must download new weights!)
+    const tarV2 = await makeAddonTar("v2", { version: "2.0.0", releaseTag: "v2.0.0", detectorSha: shaV2, detectorSize: modelV2.length });
+    // v2.1.0 declares wrong sha256 (must reject with 422 without corrupting existing v2 weights!)
+    const tarBadSha = await makeAddonTar("badsha", { version: "2.1.0", releaseTag: "v2.0.0", detectorSha: "0".repeat(64), detectorSize: modelV2.length });
+
+    let detectorDownloads = 0;
+    let extraDownloads = 0;
+    const observedStages = [];
+
+    const streamBytes = async (buf, chunkCount = 4) => {
+      const { Readable } = await import("node:stream");
+      const size = Math.ceil(buf.length / chunkCount);
+      return Readable.from((async function* () {
+        for (let off = 0; off < buf.length; off += size) {
+          yield buf.subarray(off, Math.min(buf.length, off + size));
+          await new Promise(r => setTimeout(r, 10));
+        }
+      })());
+    };
+
+    const COMMIT_C = "cccccccccccccccccccccccccccccccccccccccc";
+    const COMMIT_D = "dddddddddddddddddddddddddddddddddddddddd";
+
+    const fakeFetcher = async (url) => {
+      if (url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV1.length) }), body: await streamBytes(tarV1, 2) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV11.length) }), body: await streamBytes(tarV11, 2) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_C}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV2.length) }), body: await streamBytes(tarV2, 2) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_D}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarBadSha.length) }), body: await streamBytes(tarBadSha, 2) };
+      }
+      if (url === "https://github.com/acme/vision-demo/releases/download/v1.0.0/detector.onnx") {
+        detectorDownloads += 1;
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(modelV1.length) }), body: await streamBytes(modelV1, 4) };
+      }
+      if (url === "https://github.com/acme/vision-demo/releases/download/v2.0.0/detector.onnx") {
+        detectorDownloads += 1;
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(modelV2.length) }), body: await streamBytes(modelV2, 4) };
+      }
+      if (url.endsWith("/extra.onnx")) {
+        extraDownloads += 1;
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(optModel.length) }), body: await streamBytes(optModel, 2) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const catalogRef = [{
+      id: "vision-demo",
+      kind: "sdk",
+      version: "1.0.0",
+      name: "Vision Demo",
+      repository: "acme/vision-demo",
+      commit: COMMIT_A,
+    }];
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: catalogRef,
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: fakeFetcher,
+    });
+
+    // Observe live progress while installing v1.0.0
+    const pollTimer = setInterval(() => {
+      const p = installer.getActiveProgress();
+      if (p?.stage) observedStages.push(p.stage);
+    }, 5);
+    let res1;
+    try {
+      res1 = await installer.install("vision-demo");
+    } finally {
+      clearInterval(pollTimer);
+    }
+
+    assert.equal(res1.installed, true);
+    assert.equal(res1.modelsDownloaded, 1);
+    assert.equal(res1.modelsCached, 0);
+    assert.equal(detectorDownloads, 1);
+    assert.equal(extraDownloads, 0, "Optional model should not auto-download during initial install");
+    assert.ok(observedStages.includes("downloading-model"), `Expected downloading-model progress stage, got: ${observedStages.join(",")}`);
+    assert.equal(installer.getActiveProgress(), null, "Progress must clear once install completes");
+
+    // Verify file exists in extensions/vision-demo-data/models/detector.onnx and hostApi.getModelPath matches
+    const expectedPath = path.join(extensionsDir, "vision-demo-data", "models", "detector.onnx");
+    assert.equal(globalThis.__ttbLastVisionModelPath, expectedPath);
+    assert.deepEqual(await readFile(expectedPath), modelV1);
+
+    // getAvailable reports model readiness (1 required installed, 1 optional not yet installed)
+    const avail1 = (await installer.getAvailable())[0];
+    assert.equal(avail1.missingRequiredModels, 0);
+    assert.equal(avail1.models.length, 2);
+    assert.equal(avail1.models.find(m => m.id === "detector")?.installed, true);
+    assert.equal(avail1.models.find(m => m.id === "extra")?.installed, false);
+
+    // Update to v1.1.0 with SAME model SHA-256 -> skips re-download (cached: 1)!
+    catalogRef[0] = { ...catalogRef[0], version: "1.1.0", commit: COMMIT_B };
+    const res11 = await installer.install("vision-demo");
+    assert.equal(res11.updated, true);
+    assert.equal(res11.modelsDownloaded, 0);
+    assert.equal(res11.modelsCached, 1);
+    assert.equal(detectorDownloads, 1, "Unchanged SHA-256 model must NOT be re-downloaded");
+
+    // Update to v2.0.0 with NEW releaseTag + SHA-256 -> downloads new model weights!
+    catalogRef[0] = { ...catalogRef[0], version: "2.0.0", commit: COMMIT_C };
+    const res2 = await installer.install("vision-demo");
+    assert.equal(res2.updated, true);
+    assert.equal(res2.modelsDownloaded, 1);
+    assert.equal(detectorDownloads, 2);
+    assert.deepEqual(await readFile(expectedPath), modelV2);
+
+    // Update with corrupted/mismatched SHA-256 -> rejects with 422 and preserves working v2 model & install!
+    catalogRef[0] = { ...catalogRef[0], version: "2.1.0", commit: COMMIT_D };
+    await assert.rejects(
+      () => installer.install("vision-demo"),
+      (err) => err?.statusCode === 422 && /SHA-256 mismatch/i.test(err.message),
+    );
+    assert.deepEqual(await readFile(expectedPath), modelV2, "Existing verified model must remain untouched on checksum failure");
+
+    // On-demand downloadModels() via route downloads optional model cleanly
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const dlReq = createFakeReq({
+      url: "/api/platform/extensions/vision-demo/models/download",
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:8787" },
+    });
+    dlReq._body = JSON.stringify({ includeOptional: true });
+    const dlRes = createFakeRes();
+    await routes(dlReq, dlRes, "/api/platform/extensions/vision-demo/models/download", new URLSearchParams());
+    assert.equal(dlRes.statusCode, 200);
+    const dlBody = JSON.parse(dlRes.bodyText());
+    assert.equal(dlBody.ok, true);
+    assert.equal(dlBody.downloaded, 1);
+    assert.equal(extraDownloads, 1);
+    assert.deepEqual(await readFile(path.join(extensionsDir, "vision-demo-data", "extra.onnx")), optModel);
+  } finally {
+    delete globalThis.__ttbLastVisionModelPath;
     await rm(tmp, { recursive: true, force: true });
   }
 });

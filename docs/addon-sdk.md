@@ -352,15 +352,42 @@ export function mount(sdk) {
 
 ## 5. Model Weights, GitHub Releases & Catalog Registration
 
-### Hosting Trained Model Weights via GitHub Releases (Mandatory for ML Add-ons)
+### Hosting & Declaring Model Weights via GitHub Releases (Mandatory for ML Add-ons)
 
-Just like TableTop Beamer hosts its Nemesis vision weights via GitHub Releases, add-ons that use local ML models (ONNX, PyTorch, Whisper, etc.) or large binary assets **must**:
+Just like TableTop Beamer hosts its Nemesis vision weights via GitHub Releases, SDK add-ons that use local ML models (ONNX, PyTorch, Whisper, etc.) or large binary assets **must** host those weights as **GitHub Release assets** on the add-on's own GitHub repository (never committed to Git history) and **declare them in `defineAddon({ models: [...] })`** so TableTop Beamer downloads, SHA-256-verifies, caches, and shows live download progress in the **Settings -> Add-ons** UI automatically:
 
-1. **Publish weights as GitHub Release assets** on the add-on's own GitHub repository (e.g., `https://github.com/<owner>/<repo>/releases/download/<tag>/<model>.onnx`). Do **not** commit large binary weights directly to Git history.
-2. **Download on demand into `extensions/<id>-data/`** (never into `extensions/<id>/`, which is atomically replaced during add-on updates).
-3. **Verify SHA-256 checksums** before moving downloaded files into place (atomic `.part` -> final rename) and remove corrupted files immediately.
-4. **Provide a graceful fallback** (or clear status message) if the user is offline or the release is temporarily unreachable.
-5. **Keep the release public** before requesting official catalog registration so every TableTop Beamer user can download both the add-on code and its model weights automatically without authentication.
+```js
+export default defineAddon({
+  id: "my-game",
+  name: "My Game",
+  version: "1.2.0",
+  models: [
+    {
+      id: "detector",
+      name: "Piece Detector (ONNX)",
+      releaseTag: "v1.2.0",            // GitHub Release tag on the add-on's repository
+      asset: "piece-detector.onnx",    // Exact asset filename in that release
+      // Alternative: explicit url: "https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>"
+      fileName: "models/piece-detector.onnx", // Relative path inside extensions/<id>-data/ (defaults to asset)
+      sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", // 64-char hex SHA-256
+      sizeBytes: 44_200_000,           // Optional approximate size shown before Content-Length arrives
+      required: true,                  // Default true: auto-downloaded during install & update
+    },
+  ],
+  init(hostApi) {
+    // Resolves directly to <root>/extensions/my-game-data/models/piece-detector.onnx
+    const detectorPath = hostApi.getModelPath("detector");
+  },
+  // ...
+});
+```
+
+How TableTop Beamer handles declared `models`:
+1. **Live installation progress in UI:** During add-on install, update, and `+ Add from GitHub`, TableTop Beamer streams each required model from GitHub Releases and shows live step/percentage/MB progress bars right in **Settings -> Add-ons** and the add-on dialogs.
+2. **Atomic SHA-256 verification:** Downloads write to a `.part` temp file, verify the 64-character `sha256` checksum on the fly, and atomically rename into `extensions/<id>-data/` only on match (corrupted `.part` files are deleted immediately).
+3. **Smart cache across updates:** If the model file in `extensions/<id>-data/` already matches the declared `sha256`, add-on code updates skip re-downloading weights. Bumping `releaseTag` + `sha256` automatically downloads the new weights before swapping the update.
+4. **On-demand & optional models:** Optional models (`required: false`) or missing models can be downloaded anytime via the **Download models** button on the add-on card (`POST /api/platform/extensions/:id/models/download`).
+5. **Public releases required for catalog registration:** Keep the add-on's GitHub Releases public before submitting a PR to `EXTENSION_CATALOG` so every TableTop Beamer user can download both the add-on and its weights without authentication. (For local custom testing of private repos, TableTop Beamer falls back to local `gh release download` when available.)
 
 ### Official Catalog Registration vs. Local Custom GitHub Testing
 

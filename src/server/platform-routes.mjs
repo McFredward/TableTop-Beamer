@@ -1401,6 +1401,7 @@ export function createPlatformRouteHandler({
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
         await extensionHost.ensureDiscovered?.();
         const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
+        const activeProgress = extensionInstaller?.getActiveProgress?.() || null;
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
         const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
         const canRestart = Boolean(localClient && typeof canRestartServer === "function" && canRestartServer());
@@ -1408,6 +1409,7 @@ export function createPlatformRouteHandler({
           ok: true,
           extensions: extensionHost.list(),
           available,
+          activeProgress,
           localClient,
           canRestart,
           bootId: serverBootId || null,
@@ -1445,6 +1447,26 @@ export function createPlatformRouteHandler({
           url: body?.url ?? body?.repository ?? "",
           ref: body?.ref ?? "",
           installNow: body?.install !== false,
+        });
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
+        return true;
+      }
+      const modelsDownloadMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/models\/download$/.exec(routePath);
+      if (modelsDownloadMatch && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to download add-on models." });
+          return true;
+        }
+        if (!extensionInstaller?.downloadModels) {
+          sendJson(res, 503, { error: "Add-on model downloader is unavailable." });
+          return true;
+        }
+        const [, extId] = modelsDownloadMatch;
+        const body = await parseJsonBody(req).catch(() => ({}));
+        const result = await extensionInstaller.downloadModels(extId, {
+          includeOptional: body?.includeOptional !== false,
         });
         const available = await extensionInstaller.getAvailable();
         sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });

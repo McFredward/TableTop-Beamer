@@ -9,8 +9,11 @@ import {
   ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
   defineAddonBoard,
+  defineAddonModels,
   defineAddonSettings,
+  getAddonDataDir,
   normalizeAddonRoutePath,
+  resolveAddonModelPath,
 } from "./addon-sdk.mjs";
 import { PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
 
@@ -159,6 +162,18 @@ export function createPlatformExtensionHost({
     return {
       sdkVersion: ADDON_SDK_VERSION,
       extensionId,
+      getDataDir: () => getAddonDataDir(extensionId, extensionsDir || path.join(process.cwd(), "extensions")),
+      getModelPath: (modelIdOrFileName) => {
+        const record = extensions.get(extensionId);
+        const match = Array.isArray(record?.models)
+          ? record.models.find(m => m.id === modelIdOrFileName || m.fileName === modelIdOrFileName)
+          : null;
+        return resolveAddonModelPath(
+          extensionId,
+          match ? match.fileName : modelIdOrFileName,
+          extensionsDir || path.join(process.cwd(), "extensions"),
+        );
+      },
       getCameraSnapshot: () => getCameraFrame?.() ?? null,
       getAiCapabilities: ai.getCapabilities,
       speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
@@ -216,6 +231,9 @@ export function createPlatformExtensionHost({
       name: String(extension.name || extension.id).slice(0, 80),
       legacySettingsModule: settingsModule,
     });
+    const models = defineAddonModels(extension.id, extension.models, {
+      repository: typeof extension.repository === "string" ? extension.repository : "",
+    });
     const record = {
       sdkVersion: String(extension.sdkVersion || ADDON_SDK_VERSION).slice(0, 24),
       id: extension.id,
@@ -230,6 +248,7 @@ export function createPlatformExtensionHost({
       dispose: typeof extension.dispose === "function" ? extension.dispose : null,
       board,
       settings,
+      models,
       dashboardModule,
       settingsModule,
       outputModule,
