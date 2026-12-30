@@ -18,7 +18,7 @@
 Project live animations, battlemaps, Fog of War, and effects onto your table
 with a ceiling projector — controlled from any phone, tablet, or laptop.
 
-[What is it?](#what-is-it) · [Add-ons &amp; SDK](#add-ons--sdk) · [Tabletop RPGs &amp; Wargames](#tabletop-rpgs--wargames) · [Board Games](#board-games) · [Nemesis extras](#nemesis-extras-optional) · [Quick start](#quick-start) · [Training data](docs/BOARD-VISION.md)
+[What is it?](#what-is-it) · [Add-ons &amp; SDK](#add-ons--sdk) · [Board Games](#board-games) · [Quick start](#quick-start) · [Documentation](#documentation) · [Training data](docs/BOARD-VISION.md)
 
 <br>
 
@@ -180,21 +180,69 @@ Click any preview to watch the full demo videos and write-ups on Reddit:
 ## Add-ons &amp; SDK
 
 TableTop Beamer ships slim with no hardcoded boards or bundled game media.
-Install ready-to-use games and modes with one click from the built-in
-**Add-on Store** (**Settings → Add-ons**), filter or pin favorites, and receive
-automatic update notifications whenever an add-on bumps its version on `main`:
+Browse, favorite, install, and update games directly inside the built-in
+**Add-on Store** (**Settings → Add-ons**):
 
-| Official Add-on | Type | Highlights |
-|---|---|---|
-| [**Wargame / RPG**](https://github.com/McFredward/tt-beamer-addon-wargame) | SDK Add-on | Full-table calibration, Fog of War, WebGL2 FX brushes, rulers, terrain cutouts, Battlemap Library, optional local GPU AI |
-| [**Nemesis &amp; Nemesis Lockdown**](https://github.com/McFredward/tt-beamer-addon-nemesis) | SDK Add-on | All 4 boards (Nemesis A/B, Lockdown A/B), animations, ship ambience, local camera piece recognition (weights on add-on Releases), optional AI Intruder Player |
-| [**Frostpunk**](https://github.com/McFredward/tt-beamer-addon-frostpunk) | Board Package | Mapped hex zones, generator heat glow, snowstorm overlays, and sound effects (hot-installs with zero code) |
+<div align="center">
+  <img src="readme-assets/addon-store.gif" width="760" alt="TableTop Beamer Add-on Store showing official add-on tiles, the Detail View with AI and board highlights, and the Add Custom GitHub or local Git folder tab" />
+  <br />
+  <sub><em>Built-in Add-on Store: browse tiles, inspect details and AI requirements, or add custom GitHub / local Git repositories.</em></sub>
+</div>
+
+### Official Add-ons
+
+Click any card to open its repository with full feature overview, GIF demos, and setup details:
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="https://github.com/McFredward/tt-beamer-addon-wargame">
+        <img src="readme-assets/addon-tile-wargame.jpg" width="260" alt="Wargame / RPG Add-on for TableTop Beamer" />
+      </a>
+      <br />
+      <a href="https://github.com/McFredward/tt-beamer-addon-wargame"><strong>Wargame / RPG</strong></a>
+      <br />
+      <sub><code>SDK Add-on</code> · <code>Local GPU AI</code></sub>
+      <br /><br />
+      <sub>Battlemaps, Fog of War, WebGL2 FX brushes, physical-scale rulers &amp; templates, 3D terrain cutouts, online map discovery, and optional local GPU AI generator &amp; animator.</sub>
+      <br /><br />
+      <a href="https://github.com/McFredward/tt-beamer-addon-wargame"><strong>Features &amp; setup →</strong></a>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://github.com/McFredward/tt-beamer-addon-nemesis">
+        <img src="readme-assets/addon-tile-nemesis.jpg" width="260" alt="Nemesis &amp; Nemesis Lockdown Add-on for TableTop Beamer" />
+      </a>
+      <br />
+      <a href="https://github.com/McFredward/tt-beamer-addon-nemesis"><strong>Nemesis &amp; Nemesis Lockdown</strong></a>
+      <br />
+      <sub><code>SDK Add-on</code> · <code>Camera AI</code></sub>
+      <br /><br />
+      <sub>All 4 official boards (Nemesis A/B &amp; Lockdown A/B), animations, dynamic ship ambience, local camera piece recognition, auto-calibration, and optional AI Intruder Player.</sub>
+      <br /><br />
+      <a href="https://github.com/McFredward/tt-beamer-addon-nemesis"><strong>Features &amp; setup →</strong></a>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://github.com/McFredward/tt-beamer-addon-frostpunk">
+        <img src="readme-assets/addon-tile-frostpunk.jpg" width="260" alt="Frostpunk Add-on for TableTop Beamer" />
+      </a>
+      <br />
+      <a href="https://github.com/McFredward/tt-beamer-addon-frostpunk"><strong>Frostpunk</strong></a>
+      <br />
+      <sub><code>Board Package</code> · <code>Zero Code</code></sub>
+      <br /><br />
+      <sub>Frostpunk: The Board Game with mapped hex zones, central Generator heat &amp; boost effects, snowstorm overlays, and sound effects. Hot-installs with no restart.</sub>
+      <br /><br />
+      <a href="https://github.com/McFredward/tt-beamer-addon-frostpunk"><strong>Features &amp; setup →</strong></a>
+    </td>
+  </tr>
+</table>
 
 ### Building your own add-on
 
-You can also add any custom GitHub repository or local Git folder directly from
-the **Add Custom** tab in the Add-on Store. Two packaging formats are supported
-(see [**docs/addon-sdk.md**](docs/addon-sdk.md)):
+You can add any custom GitHub repository or local Git folder directly from the
+**Add Custom** tab in the Add-on Store. TableTop Beamer tracks `main`-branch
+version bumps automatically and supports two formats (see
+[**docs/addon-sdk.md**](docs/addon-sdk.md)):
 
 - **Board Package (zero code):** For standard board games with board artwork,
   rooms, play areas, animations, and audio. Export your board via **Settings →
@@ -206,60 +254,11 @@ the **Add Custom** tab in the Add-on Store. Two packaging formats are supported
 
 ---
 
-## Tabletop RPGs &amp; Wargames
-
-Install the **Wargame / RPG** add-on from the Add-on Store (**Settings →
-Add-ons**) and select it under **Boards** to project battlemaps under real
-miniatures and 3D terrain:
-
-- **Fog of War &amp; FX Brush.** Classic or animated Arcane fog, plus live
-  **Fire**, **Ice**, **Water**, **Blood**, **Poison**, **Smoke**, and
-  **Arcane** brushes with Undo / Redo.
-- **Physical-scale tools.** Calibrate your table size once for real-world
-  **inches / cm** measurements, **Radius**, **Cone**, **Box**, **Freehand**,
-  **Notes**, and **Pings**.
-- **3D terrain cutouts.** Mask out areas in black so projected light stays off
-  physical buildings and terrain.
-- **Live camera backdrop (optional).** Show the overhead camera feed behind the
-  dashboard so you see physical miniatures while placing fog and effects.
-- **Battlemap Library &amp; Discovery.** Static images, looping videos, map
-  versions, built-in search for **Dyson Logos**, **Dice Grimorium**, and
-  **Lemmy Battlemaps**, custom JSON / GitHub catalogs, plus direct browser
-  shortcuts for `r/battlemaps` and `r/animatedbattlemaps` (drag &amp; drop or
-  paste an image URL straight into the Library).
-- **Optional local GPU AI (`Settings → AI`).** Opt-in and runs locally on your
-  PC: generate new battlemaps, paint inpainting edits as new versions
-  (`FLUX.2 Klein`, `Qwen-Image-Edit`), or animate maps into loops (`Wan 2.2`,
-  `LTX-Video`).
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="./readme-assets/rpg-library-discovery.gif" width="380" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and online battlemap discovery" />
-      <br />
-      <sub><strong>Battlemap Library &amp; Discovery</strong><br />Video maps, versions, and online catalogs</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="./readme-assets/rpg-local-ai.gif" width="380" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
-      <br />
-      <sub><strong>Optional Local GPU AI</strong><br />Inpainting and map generation on your PC</sub>
-    </td>
-  </tr>
-</table>
-
----
-
 ## Board Games
 
-Works with any physical board game you set up, plus ready-to-use game add-ons
-installable from the Add-on Store:
+Beyond installable add-ons, TableTop Beamer works out of the box with any
+physical board game you want to set up yourself:
 
-- **Installable board add-ons.** `Nemesis` (Boards A &amp; B), `Nemesis:
-  Lockdown` (Boards A &amp; B, with high-resolution board art and editable
-  outside areas), and `Frostpunk: The Board Game` can be installed with one
-  click via **Settings → Add-ons**, complete with rooms and starter animations.
-  ([Lockdown A reference](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4) ·
-  [Lockdown B reference](https://www.nemesisgames.eu/documents/lockdown/Rulebook.pdf#page=31))
 - **Create any custom board.** Upload a photo or scan of any board game, draw
   your own room polygons, and group rooms into **clusters** so one tap triggers
   multiple areas at once.
@@ -275,11 +274,11 @@ installable from the Add-on Store:
   list, and play any GIF or MP4 in loop, play-once, freeze-on-last-frame,
   boomerang, or reverse mode.
 - **Sound effects, ambience &amp; movable objects.** Per-animation audio, master
-  volume, configurable ambient background audio (including camera-driven alien
-  shrieks on Nemesis), Nemesis announcements in German and English, and
-  draggable or camera-tracked pieces like the Lockdown Elevator.
+  volume, configurable ambient background audio, and draggable or camera-tracked
+  board objects.
 - **Board export &amp; import.** Export an entire board (artwork, rooms,
-  animations, and sounds) into a single `.zip` file to back up or share.
+  animations, and sounds) into a single `.zip` file to back up, share, or host
+  directly as a zero-code Board Package add-on on GitHub.
 
 <table>
   <tr>
@@ -301,94 +300,6 @@ installable from the Add-on Store:
   <br />
   <sub><em>Animation editor — combine built-in procedural effects with custom GIF, MP4, and audio files.</em></sub>
 </div>
-
----
-
-## Nemesis Extras (Optional)
-
-Everything in this section is optional and included in the **Nemesis &amp;
-Nemesis Lockdown** add-on (installable from **Settings → Add-ons**) for
-**Nemesis** and **Nemesis: Lockdown** (Boards A &amp; B) using a USB camera
-above the board.
-
-### Board camera &amp; Piece Recognition AI
-
-A USB camera connected to the Raspberry Pi sends photos to your PC, where
-recognition runs locally (no cloud needed). You can monitor detector status,
-choose the accelerator (CUDA, DirectML, MIGraphX, CoreML, or CPU), and pick or
-download any recognition model version under **Settings → AI → Piece
-Recognition** (defaults automatically to the **most recent** installed model).
-
-> [!IMPORTANT]
-> **All current real Nemesis training and test photos still come from my setup**
-> (supplemented by synthetic 3D renders), including my table, camera angle,
-> lighting, and projector. Piece recognition may miss or misclassify more pieces
-> on other tables. Real photos from your setup help improve it across different
-> rooms and lighting.
-> [How to contribute camera photos](docs/BOARD-VISION.md#submit-labeled-camera-scenes)
-
-- **Automatic projection calibration.** Clear the board and start auto
-  calibration: the projector displays test patterns while the camera fits the
-  projection to the printed room outlines automatically and saves it as
-  `autocalibrated`. Tested on Nemesis (A &amp; B) and Nemesis: Lockdown (A &amp; B).
-  <div align="center">
-  <img src="readme-assets/auto-calibration.gif" width="320" alt="Nemesis auto-calibration recording cutting from projected measurement points to the illuminated room outlines" />
-  </div>
-- **Automatic piece-reactive effects.** The local recognition model detects 24
-  piece types — miniatures, tokens, damage cubes, Lockdown power slots, the
-  moving Elevator, and the round, time, and self-destruct tracks. Fire,
-  malfunction, power, alert, and endgame sequences can trigger automatically. In
-  the animation editor, each trigger can watch the whole board, the Time Track
-  only, or specific rooms.
-- **Live camera inspector.** Open the dashboard on the server PC via `localhost`
-  to inspect the live camera feed, zoom in, filter detected pieces by type, and
-  check track readings.
-
-<div align="center">
-  <img src="readme-assets/camera-recognition.gif" width="760" alt="Game observations showing miniatures and tokens on a real Nemesis table and the round counter at 9, 1, and 0" />
-  <br />
-  <sub><em>Recorded sequences from a real Nemesis table with live detections under active projection and track readings in the sidebar.</em></sub>
-</div>
-
-### AI Intruder Player (Nemesis only, optional)
-
-> [!NOTE]
-> **Optional and Nemesis-only.** If you prefer
-> regular tabletop Nemesis, leave the **AI Intruder Player** switch off — or
-> hide it completely under **Settings → AI**. Requires a connected board camera.
-
-For **Nemesis** and **Nemesis: Lockdown** (Boards A &amp; B, standard Intruders),
-TT-Beamer includes an optional AI opponent that plays the official *Intruder
-Player* variant (Rulebook p. 27) directly on the table:
-
-<div align="center">
-  <img src="readme-assets/ai-xeno-player.gif" width="600" alt="Live tabletop demo of the AI Intruder Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
-  <br />
-  <sub><em>Live play on Nemesis: Lockdown: dropping a red cube scans the board, the AI projects its chosen card and highlights Intruder moves directly on the board, and scans physical Event cards placed in the projected slots.</em></sub>
-</div>
-
-- **Reads the board and remembers the match.** Combines overhead camera photos,
-  detected pieces, and the Intruder/Event card decks across the full game to
-  plan legal moves, attacks, and ambushes in three playstyles (*Ruthless*,
-  *Tactical*, *Cinematic Horror*).
-- **Projected HUD and board highlights.** Position and scale the Intruder HUD
-  from the dashboard so it projects next to your board, showing hand/discard
-  counts, the active card, spotlight focus, and glowing target rooms or
-  corridors (including the Mars Surface Crossroads on Lockdown B).
-- **Physical trigger pad and card scanner.** Drop a red cube onto the projected
-  pad to start the AI's turn (or trigger turns from the dashboard). When an
-  Event or Attack card choice is needed, lay the physical cards into the
-  projected slots for the camera to scan.
-- **Use your own AI subscription or API key.** A 3-step setup wizard in
-  **Settings → AI** connects **Google Antigravity**, **Claude Code**, or
-  **OpenAI Codex**, or uses your **Anthropic**, **OpenAI**, or **Google Gemini**
-  API key via their official CLI tools (`claude`, `codex`, `gemini`).
-- **Audio, optional voice, and table controls.** Includes scan/action sound
-  effects, optional spoken narration (local models like Qwen3-TTS, Chatterbox,
-  Kokoro, Piper, or OpenAI/Gemini TTS), **Undo / Redo**, a
-  **Chat with Intruder** box for corrections, and session resume after restarts.
-
-Setup and gameplay guide: [**docs/USAGE.md — AI Intruder Player**](docs/USAGE.md#ai-intruder-player-nemesis-only-optional).
 
 ---
 
@@ -449,14 +360,17 @@ machine, pair a Raspberry Pi / Linux PC over SSH, or copy the **Manual setup
 command** for Linux or Windows (PowerShell).
 
 - **Install games &amp; modes:** Open **Settings → Add-ons** to install
-  **Wargame / RPG**, **Nemesis &amp; Nemesis Lockdown**, **Frostpunk**, or a
-  community add-on (or create your own board under **Settings → Board**).
+  [**Wargame / RPG**](https://github.com/McFredward/tt-beamer-addon-wargame),
+  [**Nemesis &amp; Nemesis Lockdown**](https://github.com/McFredward/tt-beamer-addon-nemesis),
+  [**Frostpunk**](https://github.com/McFredward/tt-beamer-addon-frostpunk), or a
+  community add-on (or create your own custom board under **Settings → Board**).
 - **For Tabletop RPGs &amp; Wargames:** Select **Wargame / RPG**, run
   **Projection → Calibrate** with your table dimensions, and open the
-  **Battlemap Library** to pick or discover a map.
+  **Battlemap Library** to pick or discover a map
+  ([Wargame / RPG guide](https://github.com/McFredward/tt-beamer-addon-wargame)).
 - **For Nemesis camera features:** Clear the board, run **Projection → Auto
-  calibrate**, and turn on **Camera effects** (model selection lives under
-  **Settings → AI → Piece Recognition**).
+  calibrate**, and turn on **Camera effects**
+  ([Nemesis &amp; Lockdown guide](https://github.com/McFredward/tt-beamer-addon-nemesis)).
 
 Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 
