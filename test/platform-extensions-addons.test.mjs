@@ -2895,6 +2895,7 @@ test("Core multi-board SDK & Board Package add-ons: standalone package codec/ass
     assert.equal(host.getExtensionBoard("saga-b")?.platform?.gameCategory, "wargame");
     assert.ok(host.getCameraModelPresets().some(m => m.id === "saga-vision"));
     assert.equal(host.has("saga-helper"), true, "Sub-extension must register on init");
+    assert.equal(host.list().find(e => e.id === "saga-helper")?.parentExtensionId, "multi-saga", "Sub-extension must expose parentExtensionId so Store hides internal helper modules");
 
     assert.equal(await host.unregister("multi-saga"), true, "External add-on must unregister cleanly");
     assert.equal(host.has("multi-saga"), false);
