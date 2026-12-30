@@ -487,6 +487,70 @@ const handlePlatformRoute = createPlatformRouteHandler({
   broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
   broadcastPreviewStamp: (boardId, stamp) => broadcastPlatformPreviewStamp(boardId, stamp),
   broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
+  onExtensionsChanged: async ({ op = "update", extId = null } = {}) => {
+    try {
+      await ensureAssetManifestOnBoot();
+    } catch (err) {
+      console.warn("[asset-manifest] post-extension refresh failed:", err?.message || err);
+    }
+    let seededFirstBoard = false;
+    try {
+      const currentBoardId = liveSessionState.snapshot?.selectedBoard || liveSessionState.snapshot?.runtime?.boardId || null;
+      const currentStillValid = currentBoardId ? Boolean(readConfiguredBoard(currentBoardId)) : false;
+      if (!currentStillValid) {
+        const catalog = await loadBoardCatalog();
+        const nextBoard = (extId && catalog.boards.find(b => b.metadata?.addonId === extId || b.boardId === extId))
+          || catalog.boards[0]
+          || null;
+        if (nextBoard?.boardId) {
+          const nextId = nextBoard.boardId;
+          const boardDefaults = buildDefaultAnimationsForBoard(nextId);
+          if (!liveSessionState.snapshot.runtime) liveSessionState.snapshot.runtime = {};
+          liveSessionState.snapshot.runtime.boardId = nextId;
+          liveSessionState.snapshot.runtime.selectedBoard = nextId;
+          liveSessionState.snapshot.runtime.selectedLayout = nextId;
+          liveSessionState.snapshot.selectedBoard = nextId;
+          liveSessionState.snapshot.selectedLayout = nextId;
+          liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(nextId));
+          liveSessionState.snapshot.runtime.runningAnimations = boardDefaults;
+          liveSessionState.version += 1;
+          liveSessionState.updatedAt = new Date().toISOString();
+          void persistActiveBoardId(nextId).catch(() => {});
+          seededFirstBoard = true;
+        } else if (currentBoardId) {
+          if (liveSessionState.snapshot.runtime) {
+            liveSessionState.snapshot.runtime.boardId = null;
+            liveSessionState.snapshot.runtime.selectedBoard = null;
+            liveSessionState.snapshot.runtime.selectedLayout = null;
+            liveSessionState.snapshot.runtime.runningAnimations = [];
+          }
+          liveSessionState.snapshot.selectedBoard = null;
+          liveSessionState.snapshot.selectedLayout = null;
+          liveSessionState.version += 1;
+          liveSessionState.updatedAt = new Date().toISOString();
+          seededFirstBoard = true;
+        }
+      }
+    } catch (err) {
+      console.warn("[extensions] active-board sync failed:", err?.message || err);
+    }
+    try {
+      broadcastLiveSession("global-config-update", {
+        target: "extensions",
+        source: `extension-${op}`,
+        extId,
+        savedAt: new Date().toISOString(),
+      });
+      if (seededFirstBoard) {
+        broadcastLiveSession("live-session-update", {
+          source: `extension-${op}`,
+          mutationType: "context-update",
+        });
+      }
+    } catch (err) {
+      console.warn("[extensions] live broadcast failed:", err?.message || err);
+    }
+  },
   broadcastScanPattern: (boardId, pattern) => broadcastPlatformScanPattern(boardId, pattern),
   getCameraCalibrationMap: (boardId) => getPlatformCameraCalibrationMap(boardId),
   getCameraStreamSettings: () => {

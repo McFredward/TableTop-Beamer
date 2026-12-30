@@ -272,6 +272,7 @@ export function createAddonStoreModal({
   let localValidPath = "";
   let inspectingLocal = false;
   let browsingLocal = false;
+  let lastBrowseRenderSig = "";
 
   function setBanner(notice = "", error = "") {
     bannerNotice = String(notice || "").trim();
@@ -1263,10 +1264,7 @@ export function createAddonStoreModal({
 
   function renderBrowseGrid(st) {
     if (!gridHostEl) return;
-    gridHostEl.replaceChildren();
     const cards = st.cards || [];
-    renderFilterStrip(cards);
-
     const visible = filterAndSortAddons(cards, {
       tab: activeTab,
       search: searchQuery,
@@ -1278,6 +1276,35 @@ export function createAddonStoreModal({
     if (searchClearBtnEl) {
       searchClearBtnEl.hidden = !searchQuery;
     }
+
+    const renderSig = JSON.stringify({
+      tab: activeTab,
+      search: searchQuery,
+      filter: activeFilter,
+      sort: activeSort,
+      favs: [...favorites].sort(),
+      localClient: st.localClient,
+      canRestart: st.canRestart,
+      restarting: st.restarting,
+      armed: st.armedRemoveId,
+      activeBoardId: st.activeBoardId,
+      totalCards: cards.length,
+      installedCount: cards.filter(c => c.installed).length,
+      items: visible.map(i => [
+        i.id, i.name, i.version, i.installedVersion, i.previewImage,
+        i.installed, i.update, i.restartRequired, i.installing, i.updating,
+        i.downloadingModels, i.removing, i.missingRequiredModels, i.ref,
+        i.progress?.label || "", i.progress?.percent ?? "", i.progress?.detail || "",
+        st.errorsById?.get(i.id) || "",
+      ]),
+    });
+    if (renderSig === lastBrowseRenderSig && gridHostEl.childElementCount > 0) {
+      return;
+    }
+    lastBrowseRenderSig = renderSig;
+
+    renderFilterStrip(cards);
+    gridHostEl.replaceChildren();
 
     if (visible.length === 0) {
       const empty = document.createElement("div");

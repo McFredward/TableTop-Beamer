@@ -6234,12 +6234,11 @@ body[data-addon-hide-room-labels="1"] .room-zone-label {
   border: 1px solid var(--c-border-str);
   background: var(--c-surface);
   overflow: hidden;
-  transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .as-tile:hover {
   border-color: color-mix(in srgb, var(--c-accent) 70%, var(--c-border-str));
-  transform: translateY(-1px);
 }
 
 .as-tile.is-active {
@@ -6282,11 +6281,6 @@ body[data-addon-hide-room-labels="1"] .room-zone-label {
   object-fit: cover;
   object-position: center;
   display: block;
-  transition: transform 220ms ease;
-}
-
-.as-tile:hover .as-tile-thumb img {
-  transform: scale(1.03);
 }
 
 .as-tile-placeholder {

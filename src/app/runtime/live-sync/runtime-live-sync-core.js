@@ -1907,11 +1907,25 @@
             } else {
               void (async () => {
                 try {
+                  if (payload?.target === "extensions") {
+                    await window.TT_BEAMER_RUNTIME_ZONE_LOADER?.loadExternalBoardZones?.();
+                    await (window.TT_BEAMER_RUNTIME_FX_PANELS_INSIDE_OUTSIDE?.loadOutsideResourceAssets
+                      || window.TT_BEAMER_RUNTIME_FX_PANELS?.loadOutsideResourceAssets)?.();
+                  }
                   const loaded = await ctx.fetchGlobalDefaultsPayload();
                   // Phase 27 (B5): also propagate runtime-session fields from the envelope
                   // (alignModeDirtyOnOutput rides on session.snapshot, not global-defaults.json).
                   const runtimeExtras = payload?.session?.snapshot || null;
+                  if (loaded?.payload) {
+                    window.__TT_BEAMER_BOOTSTRAP_CONFIG__ = loaded.payload;
+                  }
                   ctx.applyGlobalDefaultsPayloadToState(loaded.payload, runtimeExtras);
+                  if (payload?.target === "extensions") {
+                    window.TT_BEAMER_RUNTIME_ZONE_LOADER?.syncBoardSelectOptions?.();
+                    if (ctx.state?.boardId && typeof ctx.syncOutsideRuntimeMirror === "function") {
+                      ctx.syncOutsideRuntimeMirror(ctx.state.boardId);
+                    }
+                  }
                   // Phase 30 B3 (Plan 30-01 Task 3 CASE D): explicit /output/-role
                   // fallback panel-sync. Probe-trace UAT (Task 2) confirmed that on
                   // /output/, hop5a fires (state.diagnosticOverlay flips) but hop5c

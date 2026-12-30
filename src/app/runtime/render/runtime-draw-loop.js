@@ -711,7 +711,7 @@
       const ownCenter = ctx.getRoomLabelPosition(ownRoom, animation.boardId);
       let bestDist = Number.POSITIVE_INFINITY;
       for (const candidate of sources) {
-        const candidateRoom = board.rooms.find((entry) => entry.id === candidate.roomId);
+        const candidateRoom = board?.rooms?.find((entry) => entry.id === candidate.roomId);
         if (!candidateRoom) continue;
         const center = ctx.getRoomLabelPosition(candidateRoom, animation.boardId);
         const dist = Math.hypot(center.x - ownCenter.x, center.y - ownCenter.y);
@@ -1339,7 +1339,7 @@
       for (const memberView of memberViews) {
         const memberLevel = level(memberView.roomId);
         if (memberLevel <= 0) continue;
-        const room = board.rooms.find((entry) => entry.id === memberView.roomId);
+        const room = board?.rooms?.find((entry) => entry.id === memberView.roomId);
         if (!room) {
           continue;
         }
@@ -1688,7 +1688,7 @@
       }
       if (anim.scope === "room") {
         const board = ctx.getBoard(anim.boardId);
-        const hasRoom = board.rooms.some((room) => room.id === anim.roomId);
+        const hasRoom = Boolean(board?.rooms?.some((room) => room.id === anim.roomId));
         if (!hasRoom) {
           return false;
         }

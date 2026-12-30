@@ -905,26 +905,63 @@ function initDashboardExtensionsHost() {
     }
   }
 
-  async function refreshBoardCatalog({ removedBoardId = null, updatedBoardId = null } = {}) {
+  async function refreshBoardCatalog({ installedBoardId = null, removedBoardId = null, updatedBoardId = null, forceActivate = false } = {}) {
     const zoneLoader = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
     if (!zoneLoader) return;
+    const boardSwitch = window.TT_BEAMER_RUNTIME_BOARD_SWITCH;
+    const prevActiveId = boardSwitch?.getActiveBoardId?.() || "";
+
     await zoneLoader.loadExternalBoardZones?.();
+    await (window.TT_BEAMER_RUNTIME_FX_PANELS_INSIDE_OUTSIDE?.loadOutsideResourceAssets
+      || window.TT_BEAMER_RUNTIME_FX_PANELS?.loadOutsideResourceAssets)?.();
+
+    // Hydrate every per-board profile map (playAreasByBoard, shipPolygonsByBoard,
+    // outsideFxByBoard, insideFxByBoard, roomFxByBoard, defaultAnimationsByBoard,
+    // frozenRoomsByBoard, shipAmbienceByBoard, videoCodecByBoard, etc.) BEFORE
+    // activating any newly installed or updated add-on board. Without this,
+    // hot-installed boards fall back to generic DEFAULT_SHIP_POLYGON & disabled
+    // default outsideFx until a full page reload.
+    const gd = window.TT_BEAMER_RUNTIME_GLOBAL_DEFAULTS;
+    if (gd?.fetchGlobalDefaultsPayload && gd?.applyGlobalDefaultsPayloadToState) {
+      try {
+        const loaded = await gd.fetchGlobalDefaultsPayload();
+        if (loaded?.payload) {
+          window.__TT_BEAMER_BOOTSTRAP_CONFIG__ = loaded.payload;
+          gd.applyGlobalDefaultsPayloadToState(loaded.payload);
+        }
+      } catch { /* best-effort */ }
+    }
+
     zoneLoader.syncBoardSelectOptions?.();
-    const activeId = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.();
-    if (removedBoardId && activeId === removedBoardId) {
-      const boardSel = document.getElementById("board-select");
-      const fallbackId = boardSel?.options?.[0]?.value || "";
+
+    const boardSel = document.getElementById("board-select");
+    const availableIds = boardSel
+      ? [...boardSel.options].filter(opt => opt.value && !opt.disabled).map(opt => opt.value)
+      : [];
+
+    if ((forceActivate || !prevActiveId) && availableIds.length > 0) {
+      const targetId = (installedBoardId && availableIds.includes(installedBoardId))
+        ? installedBoardId
+        : availableIds[0];
+      boardSwitch?.switchBoard?.(targetId, {
+        emitLiveContext: true,
+        reason: "addon-installed",
+      });
+    } else if (prevActiveId && (!availableIds.includes(prevActiveId) || (removedBoardId && prevActiveId === removedBoardId))) {
+      const fallbackId = availableIds[0] || "";
       if (fallbackId) {
-        window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(fallbackId, {
+        boardSwitch?.switchBoard?.(fallbackId, {
           emitLiveContext: true,
           reason: "addon-removed",
         });
       }
-    } else if (updatedBoardId && activeId === updatedBoardId) {
-      window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(updatedBoardId, {
+    } else if (updatedBoardId && prevActiveId === updatedBoardId) {
+      boardSwitch?.switchBoard?.(updatedBoardId, {
         emitLiveContext: true,
         reason: "addon-updated",
       });
+    } else if (prevActiveId && availableIds.includes(prevActiveId)) {
+      window.TT_BEAMER_RUNTIME_FX_PANELS_INSIDE_OUTSIDE?.syncOutsideRuntimeMirror?.(prevActiveId);
     }
   }
 
@@ -1138,6 +1175,7 @@ function initDashboardExtensionsHost() {
     renderAddonsList();
     syncProgressPolling();
 
+    const hadNoBoardsBefore = !window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.();
     try {
       const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/install`, {
         method: "POST",
@@ -1151,10 +1189,15 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
       state.activeProgress = null;
+      await ensureAddonBootModules(state.extensions);
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
+      const loadedExt = state.extensions.find(e => e.id === item.id);
+      const firstBoardId = loadedExt?.board?.id || loadedExt?.boards?.[0]?.id || data.boardId || item.boardId || null;
       await refreshBoardCatalog({
+        installedBoardId: !isUpdate ? firstBoardId : null,
         updatedBoardId: isUpdate && data.kind === "board-package" ? (data.boardId || item.boardId || null) : null,
+        forceActivate: !isUpdate && hadNoBoardsBefore,
       });
       if (data.restartRequired && isUpdate && state.canRestart && !quietRestart) {
         await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
@@ -1389,6 +1432,7 @@ function initDashboardExtensionsHost() {
       state.activeProgress = { id: "__custom__", stage: "resolving", label: `Resolving ${url}…`, detail: "", percent: null };
       renderAddonsList();
       syncProgressPolling();
+      const hadNoBoardsBefore = !window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.();
       try {
         const response = await fetch("/api/platform/extensions/custom", {
           method: "POST",
@@ -1402,9 +1446,12 @@ function initDashboardExtensionsHost() {
         if (Array.isArray(data.extensions)) state.extensions = data.extensions;
         if (Array.isArray(data.available)) state.available = data.available;
         state.activeProgress = null;
+        await ensureAddonBootModules(state.extensions);
         syncAddonSettingsContributions();
         syncAddonsTabUpdateBadge();
-        await refreshBoardCatalog();
+        const loadedExt = state.extensions.find(e => e.id === (data?.id || data?.entry?.id));
+        const firstBoardId = loadedExt?.board?.id || loadedExt?.boards?.[0]?.id || data?.boardId || null;
+        await refreshBoardCatalog({ installedBoardId: firstBoardId, forceActivate: hadNoBoardsBefore });
         const name = data?.entry?.name || data?.id || "Add-on";
         const modelSuffix = data.modelsDownloaded > 0
           ? ` (${data.modelsDownloaded} ${data.modelsDownloaded === 1 ? "model" : "models"} downloaded)`
@@ -1457,6 +1504,7 @@ function initDashboardExtensionsHost() {
       state.activeProgress = { id: "__local__", stage: "loading", label: `Installing from local Git folder (${branch})…`, detail: folderPath, percent: null };
       renderAddonsList();
       syncProgressPolling();
+      const hadNoBoardsBefore = !window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.();
       try {
         const response = await fetch("/api/platform/extensions/local-folder", {
           method: "POST",
@@ -1470,9 +1518,12 @@ function initDashboardExtensionsHost() {
         if (Array.isArray(data.extensions)) state.extensions = data.extensions;
         if (Array.isArray(data.available)) state.available = data.available;
         state.activeProgress = null;
+        await ensureAddonBootModules(state.extensions);
         syncAddonSettingsContributions();
         syncAddonsTabUpdateBadge();
-        await refreshBoardCatalog();
+        const loadedExt = state.extensions.find(e => e.id === (data?.id || data?.entry?.id));
+        const firstBoardId = loadedExt?.board?.id || loadedExt?.boards?.[0]?.id || data?.boardId || null;
+        await refreshBoardCatalog({ installedBoardId: firstBoardId, forceActivate: hadNoBoardsBefore });
         const name = data?.entry?.name || data?.id || "Add-on";
         if (data.restartRequired && state.canRestart) {
           await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });

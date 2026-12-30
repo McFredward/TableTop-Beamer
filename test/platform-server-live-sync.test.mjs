@@ -522,6 +522,17 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const m = document.getElementById("addon-store-modal");
         return Boolean(m && !m.hidden && m.querySelectorAll(".as-tile").length === 3);
       }, { timeout: 8000 });
+      await page.hover('.as-tile[data-addon-id="nemesis"]');
+      const hoverTransforms = await page.evaluate(() => {
+        const tile = document.querySelector('.as-tile[data-addon-id="nemesis"]');
+        const img = tile?.querySelector("img");
+        return {
+          tileTransform: tile ? getComputedStyle(tile).transform : "",
+          imgTransform: img ? getComputedStyle(img).transform : "none",
+        };
+      });
+      assert.equal(hoverTransforms.tileTransform, "none", "Hovering an add-on tile must not shift/pulse the card");
+      assert.equal(hoverTransforms.imgTransform, "none", "Hovering an add-on tile must not scale/pulse the thumbnail");
 
       const storeCheck = await page.evaluate(() => {
         const modal = document.getElementById("addon-store-modal");

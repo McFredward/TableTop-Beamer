@@ -35,6 +35,7 @@ export function createPlatformRouteHandler({
   broadcastPreviewRuler = null,
   broadcastPreviewStamp = null,
   broadcastScalePreview = null,
+  onExtensionsChanged = null,
   broadcastScanPattern = null,
   detectBaseObjects = null,
   getBaseModelStatus = null,
@@ -950,6 +951,7 @@ export function createPlatformRouteHandler({
           folderPath: body?.path ?? body?.folderPath ?? "",
           branch: body?.branch ?? body?.ref ?? "",
         });
+        await onExtensionsChanged?.({ op: "local-folder", extId: result?.id || result?.entry?.id || null, result });
         const available = await extensionInstaller.getAvailable();
         sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
         return true;
@@ -970,6 +972,7 @@ export function createPlatformRouteHandler({
           ref: body?.ref ?? "",
           installNow: body?.install !== false,
         });
+        await onExtensionsChanged?.({ op: "custom", extId: result?.id || result?.entry?.id || null, result });
         const available = await extensionInstaller.getAvailable();
         sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
         return true;
@@ -1013,6 +1016,9 @@ export function createPlatformRouteHandler({
             : op === "refresh"
               ? await extensionInstaller.refreshCustom(extId)
               : await extensionInstaller.forgetCustom(extId);
+        if (op !== "refresh") {
+          await onExtensionsChanged?.({ op, extId, result });
+        }
         const available = await extensionInstaller.getAvailable();
         sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
         return true;

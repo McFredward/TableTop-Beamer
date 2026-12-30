@@ -2994,3 +2994,45 @@ test("Add-on Store catalog metadata normalization, favorites persistence, filter
   assert.deepEqual(filterAndSortAddons(sample, { search: "fog of war" }).map(x => x.id), ["wargame"]);
   assert.deepEqual(filterAndSortAddons(sample, { search: "alice" }).map(x => x.id), ["nemesis"]);
 });
+
+test("platform-routes invokes onExtensionsChanged on install/uninstall/custom/local-folder so asset manifest and live clients stay in sync", async () => {
+  const host = createPlatformExtensionHost({ platformService: {}, getBoard: () => null });
+  const events = [];
+  const routeHandler = createPlatformRouteHandler({
+    platformService: {},
+    extensionHost: host,
+    extensionInstaller: {
+      getAvailable: async () => [],
+      install: async (id) => ({ id, installed: true }),
+      uninstall: async (id) => ({ id, removed: true }),
+      refreshCustom: async (id) => ({ id, updateAvailable: false }),
+      addCustomFromGithub: async () => ({ id: "custom-a", installed: true }),
+      addLocalFolder: async () => ({ id: "local-a", installed: true }),
+    },
+    isLocalControlRequest: () => true,
+    getActiveBoardId: () => "",
+    getBoard: () => null,
+    onExtensionsChanged: async (evt) => { events.push(evt); },
+    parseJsonBody: async () => ({ url: "https://github.com/a/b", path: "/tmp/x", branch: "main" }),
+    sendJson: (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(data)); },
+  });
+
+  const call = async (url) => {
+    const req = createFakeReq({ url, method: "POST", headers: { origin: "http://127.0.0.1:8787" } });
+    const res = createFakeRes();
+    await routeHandler(req, res, url, new URLSearchParams());
+    assert.equal(res.statusCode, 200);
+  };
+
+  await call("/api/platform/extensions/nemesis/install");
+  await call("/api/platform/extensions/nemesis/refresh");
+  await call("/api/platform/extensions/nemesis/uninstall");
+  await call("/api/platform/extensions/custom");
+  await call("/api/platform/extensions/local-folder");
+
+  assert.deepEqual(
+    events.map(e => `${e.op}:${e.extId}`),
+    ["install:nemesis", "uninstall:nemesis", "custom:custom-a", "local-folder:local-a"],
+    "onExtensionsChanged must fire on install, uninstall, custom, and local-folder (not refresh)",
+  );
+});
