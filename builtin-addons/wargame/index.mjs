@@ -1,12 +1,16 @@
 // TableTop Beamer Built-in SDK Add-on: Wargame / RPG
-// Provides the modular tabletop mode for wargames and RPG battlemaps with table
-// calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, rulers, and live
-// camera table tracking — using the exact same SDK contract as external add-ons.
+// Self-contained add-on bundling the Wargame / RPG tabletop mode, Battlemap Library,
+// Online Map Sources, Reusable Kits, Roster Importer, Solo AI Director, and modular
+// Dashboard / Overlay / HUD client modules.
 
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStaticAssetHandler, defineAddon } from "../../src/server/addon-sdk.mjs";
+import { BUILTIN_KITS, mergeKitIntoBoard } from "./server/platform-kits.mjs";
+import { rosterImporterExtension } from "./server/roster-importer.mjs";
+import { soloAiDirectorExtension } from "./server/solo-ai-director.mjs";
+import { createWargameRouteHandler } from "./server/wargame-routes.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.join(__dirname, "config", "boards", "assets");
@@ -73,7 +77,7 @@ export default defineAddon({
   id: "wargame",
   name: "Wargame / RPG",
   version: "1.0.0",
-  description: "Modular tabletop mode for wargames and RPG battlemaps with table calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, and rulers.",
+  description: "Modular tabletop mode for wargames and RPG battlemaps with table calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, rulers, and Battlemap Library.",
   category: "wargame",
   board: {
     id: "wargame",
@@ -100,6 +104,11 @@ export default defineAddon({
       liveFpsControl: true,
     },
   },
+  bootModules: [
+    "/extensions/wargame/runtime-platform-overlay.js",
+    "/extensions/wargame/runtime-platform-hud.js",
+    "/extensions/wargame/platform-controls.js",
+  ],
   dashboardModule: "/extensions/wargame/addon-client.js",
 
   async init(hostApi) {
@@ -110,11 +119,48 @@ export default defineAddon({
         allowedBaseDir: ASSETS_DIR,
       },
     ]);
+
+    hostApi.registerSubExtension?.({ ...rosterImporterExtension, builtin: true });
+    hostApi.registerSubExtension?.({ ...soloAiDirectorExtension, builtin: true });
+
+    hostApi.registerLifecycleHooks?.({
+      getCatalogSlice: () => ({
+        builtinKits: Object.entries(BUILTIN_KITS).map(([id, kit]) => ({
+          id,
+          name: kit.name,
+          description: kit.description,
+        })),
+      }),
+      applyKit: (board, kitId) => (
+        kitId && BUILTIN_KITS[kitId]
+          ? mergeKitIntoBoard(board, BUILTIN_KITS[kitId]).board
+          : null
+      ),
+    });
+
     const rootDir = hostApi.rootDir || process.cwd();
-    const battlemapsDir = process.env.TT_BEAMER_BATTLEMAPS_DIR
-      ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
-      : path.join(rootDir, "config", "battlemaps");
+    const battlemapsDir = hostApi.battlemapsDir
+      || (process.env.TT_BEAMER_BATTLEMAPS_DIR
+        ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
+        : path.join(rootDir, "config", "battlemaps"));
     await mkdir(battlemapsDir, { recursive: true }).catch(() => {});
+
+    if (hostApi.platformService && hostApi.parseJsonBody && hostApi.sendJson) {
+      const handleWargameRoute = createWargameRouteHandler({
+        platformService: hostApi.platformService,
+        getActiveBoardId: hostApi.getActiveBoardId ?? (() => "wargame"),
+        getBoard: (boardId) => hostApi.boards?.read?.(boardId) ?? null,
+        persistBoardFull: hostApi.persistBoardFull ?? null,
+        battlemapsDir,
+        aiLocalModels: hostApi.aiLocalModels ?? null,
+        readRawBody: hostApi.readRawBody ?? null,
+        parseJsonBody: hostApi.parseJsonBody,
+        sendJson: hostApi.sendJson,
+      });
+      hostApi.registerApiRoute?.("/api/platform/battlemaps", handleWargameRoute);
+      hostApi.registerApiRoute?.("/api/platform/battlemap", handleWargameRoute);
+      hostApi.registerApiRoute?.("/api/platform/kits", handleWargameRoute);
+    }
   },
 
   async handleAction(action, _payload, ctx) {

@@ -38,8 +38,7 @@ import { readDisabledDeveloperAddonIds } from "./src/server/extension-catalog.mj
 import { createExtensionInstaller } from "./src/server/extension-installer.mjs";
 import { BOARD_PACKAGE_STATE_FILE, createBoardPackageAddonAdapter } from "./src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
-import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
-import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
+import { createAiLocalModelsManager } from "./src/server/ai-local-models.mjs";
 import { createBuiltinAddonsRegistry, readBuiltinBoardPackageSync } from "./src/server/builtin-addons.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
@@ -260,6 +259,15 @@ const platformService = createPlatformService({
     }
   },
 });
+const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
+  ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
+  : path.join(ROOT_DIR, "config", "battlemaps");
+const aiLocalModels = createAiLocalModelsManager({
+  rootDir: ROOT_DIR,
+  modelsRootDir: process.env.TT_BEAMER_AI_MODELS_DIR
+    ? path.resolve(process.env.TT_BEAMER_AI_MODELS_DIR)
+    : path.join(ROOT_DIR, "config", "ai-models"),
+});
 const builtinAddons = createBuiltinAddonsRegistry({
   rootDir: ROOT_DIR,
   builtinAddonsDir: path.join(ROOT_DIR, "builtin-addons"),
@@ -287,6 +295,8 @@ platformExtensionHost = createPlatformExtensionHost({
     aiProviders: xenoAiProviders,
     credentialsStore: xenoAiCredentials,
     voiceService: xenoAiVoice,
+    aiLocalModels,
+    battlemapsDir: BATTLEMAPS_DIR,
     rootDir: ROOT_DIR,
     getSpeechLanguage: () => speechLanguage,
     getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
@@ -296,6 +306,15 @@ platformExtensionHost = createPlatformExtensionHost({
       return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
     },
     getCameraStatus: () => cameraInput()?.snapshot?.() ?? null,
+    persistBoardFull: async (boardId, updatedBoard) => {
+      await persistBoardProfileToBoardFile(boardId, {
+        roomCatalog: updatedBoard.roomCatalog,
+        roomClusters: updatedBoard.roomClusters,
+        platform: updatedBoard.platform,
+        ...(updatedBoard.shipAmbience ? { shipAmbience: updatedBoard.shipAmbience } : {}),
+      });
+    },
+    readRawBody,
     parseJsonBody,
     sendJson,
     resolveCliBinary,
@@ -323,8 +342,6 @@ const extensionInstaller = createExtensionInstaller({
   extensionHost: platformExtensionHost,
   boardPackageAdapter: boardPackageAddonAdapter,
 });
-platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
-platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
 void platformExtensionHost.discoverDirectory().then(() => {
   syncCameraStreamModeForBoard();
   extensionInstaller.triggerBackgroundUpdateCheck?.();
@@ -592,10 +609,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
     running: false,
     provider: null,
   }),
-  battlemapsDir: process.env.TT_BEAMER_BATTLEMAPS_DIR
-    ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
-    : path.join(ROOT_DIR, "config", "battlemaps"),
-  readRawBody,
+  aiLocalModels,
   // RPG / Wargame automatic figure detection archived in v2.3.0 (see docs/archive/wargame-figure-detection-and-mask.md).
   // Nemesis & Nemesis: Lockdown camera vision/automation are completely separate and untouched.
   detectBaseObjects: async () => ({
@@ -683,9 +697,6 @@ const BOARD_PACKAGE_IMAGE_FIELDS = {
 function isBuiltinBoardId(boardId) {
   return builtinAddons.hasBoard(boardId) || Boolean(platformExtensionHost?.hasBuiltinBoard?.(boardId));
 }
-const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
-  ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
-  : path.join(ROOT_DIR, "config", "battlemaps");
 
 // Phase 26: per-board live-state fields stored inline in
 // config/boards/<id>.json. Anything in this list is what used to
@@ -7413,6 +7424,9 @@ const server = createServer(async (req, res) => {
     if (routePath.startsWith("/api/platform")) {
       const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
       if (await handlePlatformRoute(req, res, routePath, searchParams)) return;
+      if (await platformExtensionHost.handleApiRoute(req, res, routePath, searchParams)) return;
+      sendJson(res, 404, { error: `Unknown platform route: ${routePath}` });
+      return;
     }
 
     if (routePath.startsWith("/api/")) {

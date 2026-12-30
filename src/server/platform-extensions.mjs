@@ -233,19 +233,29 @@ export function createPlatformExtensionHost({
           boardFieldNormalizers.set(fieldName.trim(), { extensionId, fn });
         }
       },
+      registerSubExtension: (subExt) => {
+        if (subExt && typeof subExt === "object" && !extensions.has(subExt.id)) {
+          register(subExt);
+        }
+      },
       getAiCapabilities: ai.getCapabilities,
       speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
       promptAi: ai.prompt,
       ai,
+      platformService,
       ...(hostHelpers.aiProviders ? { aiProviders: hostHelpers.aiProviders } : {}),
       ...(hostHelpers.credentialsStore ? { credentialsStore: hostHelpers.credentialsStore } : {}),
       ...(hostHelpers.voiceService ? { voiceService: hostHelpers.voiceService } : {}),
+      ...(hostHelpers.aiLocalModels ? { aiLocalModels: hostHelpers.aiLocalModels } : {}),
+      ...(hostHelpers.battlemapsDir ? { battlemapsDir: hostHelpers.battlemapsDir } : {}),
       ...(hostHelpers.rootDir ? { rootDir: hostHelpers.rootDir } : {}),
       ...(typeof hostHelpers.getSpeechLanguage === "function" ? { getSpeechLanguage: hostHelpers.getSpeechLanguage } : {}),
       ...(typeof hostHelpers.getActiveBoardId === "function" ? { getActiveBoardId: hostHelpers.getActiveBoardId } : {}),
       ...(typeof hostHelpers.getCalibrationSurface === "function" ? { getCalibrationSurface: hostHelpers.getCalibrationSurface } : {}),
       ...(typeof hostHelpers.isCameraConnected === "function" ? { isCameraConnected: hostHelpers.isCameraConnected } : {}),
       ...(typeof hostHelpers.getCameraStatus === "function" ? { getCameraStatus: hostHelpers.getCameraStatus } : {}),
+      ...(typeof hostHelpers.persistBoardFull === "function" ? { persistBoardFull: hostHelpers.persistBoardFull } : {}),
+      ...(typeof hostHelpers.readRawBody === "function" ? { readRawBody: hostHelpers.readRawBody } : {}),
       ...(typeof hostHelpers.parseJsonBody === "function" ? { parseJsonBody: hostHelpers.parseJsonBody } : {}),
       ...(typeof hostHelpers.sendJson === "function" ? { sendJson: hostHelpers.sendJson } : {}),
       ...(typeof hostHelpers.resolveCliBinary === "function" ? { resolveCliBinary: hostHelpers.resolveCliBinary } : {}),
@@ -597,6 +607,28 @@ export function createPlatformExtensionHost({
     return merged;
   }
 
+  function collectCatalogSlices() {
+    const merged = {};
+    for (const hooks of lifecycleHooks.values()) {
+      try {
+        const slice = hooks?.getCatalogSlice?.();
+        if (slice && typeof slice === "object") Object.assign(merged, slice);
+      } catch {}
+    }
+    return merged;
+  }
+
+  function applyKit(board, kitId) {
+    if (!kitId) return board;
+    for (const hooks of lifecycleHooks.values()) {
+      try {
+        const next = hooks?.applyKit?.(board, kitId);
+        if (next) return next;
+      } catch {}
+    }
+    return board;
+  }
+
   function resolveAddonAsset(routePath) {
     if (typeof routePath !== "string") return null;
     const clean = routePath.split(/[?#]/, 1)[0];
@@ -650,6 +682,8 @@ export function createPlatformExtensionHost({
     notifyCameraStatusChanged,
     notifyTrackReading,
     collectLiveSnapshotSlices,
+    collectCatalogSlices,
+    applyKit,
     resolveAddonAsset,
     listAddonResourcePaths,
     listAddonAssetEntries,

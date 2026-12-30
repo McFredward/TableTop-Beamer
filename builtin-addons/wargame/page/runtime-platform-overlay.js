@@ -16,24 +16,24 @@ import {
   resolveLayerVisibility,
   toUnit,
   unitToBoard,
-} from "../../lib/domain/platform-board.js";
+} from "../../../src/app/lib/domain/platform-board.js";
 import {
   check2dLineOfSight,
   findNearestLitPosition,
   isPointInProjectorShadow,
-} from "../../lib/domain/occlusion-geometry.js";
+} from "../../../src/app/lib/domain/occlusion-geometry.js";
 import {
   buildFigureFacingConePolygon,
   TEAM_COLORS,
-} from "../../lib/domain/table-objects.js";
+} from "../../../src/app/lib/domain/table-objects.js";
 import {
   resolveBoardBrushAnimations,
-} from "../../lib/domain/brush-animations.js";
+} from "../../../src/app/lib/domain/brush-animations.js";
 import {
   prewarmRealisticShader,
   renderRealisticBrushShader,
   renderRealisticFogShader,
-} from "./runtime-fx-shader-engine.js";
+} from "../../../src/app/runtime/render/runtime-fx-shader-engine.js";
 
 let snapshot = null;
 let clientRole = "player-a";

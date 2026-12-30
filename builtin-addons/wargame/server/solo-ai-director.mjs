@@ -7,8 +7,8 @@
 import {
   measureBoardDistance,
   unitToBoard,
-} from "../../app/lib/domain/platform-board.js";
-import { evaluateCameraVisibilityAtPoint } from "../../app/lib/domain/occlusion-geometry.js";
+} from "../../../src/app/lib/domain/platform-board.js";
+import { evaluateCameraVisibilityAtPoint } from "../../../src/app/lib/domain/occlusion-geometry.js";
 
 function stepTowards(from, to, maxDistInches, physicalSize) {
   const dist = measureBoardDistance(from, to, physicalSize, "in");

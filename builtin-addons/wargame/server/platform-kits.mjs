@@ -7,10 +7,10 @@ import {
   generateParametricPolygon,
   normalizeBoardLayers,
   normalizePlatformConfig,
-} from "../app/lib/domain/platform-board.js";
-import { normalizeHudConfig, normalizeStateTrigger } from "../app/lib/domain/platform-hud.js";
-import { normalizeMarkerBinding } from "../app/lib/domain/vision-platform.js";
-import { normalizeShipAmbience } from "../app/lib/domain/ship-ambience.js";
+} from "../../../src/app/lib/domain/platform-board.js";
+import { normalizeHudConfig, normalizeStateTrigger } from "../../../src/app/lib/domain/platform-hud.js";
+import { normalizeMarkerBinding } from "../../../src/app/lib/domain/vision-platform.js";
+import { normalizeShipAmbience } from "../../../src/app/lib/domain/ship-ambience.js";
 
 export const KIT_PACKAGE_SCHEMA = "tt-beamer.kit-package.v1";
 

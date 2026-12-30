@@ -12,7 +12,7 @@ import {
   EXTERNAL_PORTAL_LINKS,
   inferCategoryFromMeta,
   normalizeTags,
-} from "../app/lib/domain/battlemap-library.js";
+} from "../page/domain/battlemap-library.js";
 import { assertSafeRemoteUrl } from "./battlemap-library.mjs";
 
 const CACHE_TTL_MS = 15 * 60 * 1000;

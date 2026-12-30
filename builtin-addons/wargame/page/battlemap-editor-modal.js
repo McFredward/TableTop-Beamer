@@ -7,7 +7,7 @@
 //   3. Save, inspect, compare, rename, upload, project, and delete multiple linked
 //      Versions of the same Battlemap right inside the editor!
 
-import { getVersionsForItem } from "../../lib/domain/battlemap-library.js";
+import { getVersionsForItem } from "./domain/battlemap-library.js";
 
 async function apiJson(url, { method = "GET", body = null } = {}) {
   const res = await fetch(url, {

@@ -24,7 +24,7 @@ import {
   normalizeLibraryItem,
   normalizeTags,
   slugifyCategoryId,
-} from "../app/lib/domain/battlemap-library.js";
+} from "../page/domain/battlemap-library.js";
 
 const MEDIA_EXT_RE = /\.(png|jpe?g|webp|mp4|webm|mov)$/i;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov)$/i;

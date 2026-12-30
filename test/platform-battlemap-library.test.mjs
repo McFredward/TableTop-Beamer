@@ -11,17 +11,17 @@ import {
   inferCategoryFromMeta,
   normalizeBattlemapSettings,
   slugifyCategoryId,
-} from "../src/app/lib/domain/battlemap-library.js";
+} from "../builtin-addons/wargame/page/domain/battlemap-library.js";
 import {
   assertSafeRemoteUrl,
   createBattlemapLibraryService,
   isPrivateOrReservedIp,
   probeImageDimensionsFromBuffer,
-} from "../src/server/battlemap-library.mjs";
+} from "../builtin-addons/wargame/server/battlemap-library.mjs";
 import {
   createBattlemapSourcesService,
   decodeHtmlEntities,
-} from "../src/server/battlemap-sources.mjs";
+} from "../builtin-addons/wargame/server/battlemap-sources.mjs";
 import {
   AI_MODEL_CATALOG,
   evaluateAiHardwareCapabilities,

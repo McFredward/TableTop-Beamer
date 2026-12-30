@@ -202,9 +202,9 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       "/src/app/lib/domain/spontaneous-tools.js",
       "/src/app/lib/domain/platform-hud.js",
       "/src/app/lib/domain/vision-platform.js",
-      "/src/app/runtime/render/runtime-platform-overlay.js",
-      "/src/app/runtime/render/runtime-platform-hud.js",
-      "/src/app/runtime/ui/platform-controls.js",
+      "/extensions/wargame/runtime-platform-overlay.js",
+      "/extensions/wargame/runtime-platform-hud.js",
+      "/extensions/wargame/platform-controls.js",
     ];
     for (const asset of assets) {
       const r = await fetch(`${baseUrl}${asset}`);

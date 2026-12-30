@@ -19,13 +19,14 @@ import { createBlankPlatformBoard } from "../src/app/lib/domain/platform-board.j
 import { HUD_PRESETS } from "../src/app/lib/domain/platform-hud.js";
 import { shipAmbienceScene, normalizeShipAmbience } from "../src/app/lib/domain/ship-ambience.js";
 import { createPlatformService } from "../src/server/platform-service.mjs";
-import { BUILTIN_KITS, exportKitFromBoard, mergeKitIntoBoard } from "../src/server/platform-kits.mjs";
+import { BUILTIN_KITS, exportKitFromBoard, mergeKitIntoBoard } from "../builtin-addons/wargame/server/platform-kits.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "../src/server/platform-extensions.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
-import { rosterImporterExtension } from "../src/server/extensions/roster-importer.mjs";
-import { soloAiDirectorExtension } from "../src/server/extensions/solo-ai-director.mjs";
-import platformOverlay from "../src/app/runtime/render/runtime-platform-overlay.js";
-import platformHud from "../src/app/runtime/render/runtime-platform-hud.js";
+import wargameAddon from "../builtin-addons/wargame/index.mjs";
+import { rosterImporterExtension } from "../builtin-addons/wargame/server/roster-importer.mjs";
+import { soloAiDirectorExtension } from "../builtin-addons/wargame/server/solo-ai-director.mjs";
+import platformOverlay from "../builtin-addons/wargame/page/runtime-platform-overlay.js";
+import platformHud from "../builtin-addons/wargame/page/runtime-platform-hud.js";
 
 function createTestPlatformServer() {
   const dir = mkdtempSync(path.join(tmpdir(), "ttb-platform-test-"));
@@ -63,13 +64,35 @@ function createTestPlatformServer() {
     },
   });
 
+  const parseJsonBody = async (req) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    return raw ? JSON.parse(raw) : {};
+  };
+  const sendJson = (res, status, data) => {
+    const body = JSON.stringify(data);
+    res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+    res.end(body);
+  };
+  const persistBoardFull = async (id, updated) => {
+    boards.set(id, updated);
+  };
+
   const extHost = createPlatformExtensionHost({
     platformService: service,
     aiTtsService: aiTts,
     getBoard: id => boards.get(id) ?? null,
+    hostHelpers: {
+      rootDir: dir,
+      battlemapsDir: path.join(dir, "battlemaps"),
+      getActiveBoardId: () => activeBoardId,
+      persistBoardFull,
+      parseJsonBody,
+      sendJson,
+    },
   });
-  extHost.register(rosterImporterExtension);
-  extHost.register(soloAiDirectorExtension);
+  extHost.register({ ...wargameAddon, builtin: true });
 
   const handler = createPlatformRouteHandler({
     platformService: service,
@@ -81,26 +104,18 @@ function createTestPlatformServer() {
       activeBoardId = board.boardId;
       return board;
     },
-    persistBoardFull: async (id, updated) => {
-      boards.set(id, updated);
-    },
+    persistBoardFull,
     captureCameraSnapshot: async (id) => `/config/boards/assets/${id}-table-snapshot.jpg`,
-    parseJsonBody: async (req) => {
-      const chunks = [];
-      for await (const c of req) chunks.push(c);
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
-      return raw ? JSON.parse(raw) : {};
-    },
-    sendJson: (res, status, data) => {
-      const body = JSON.stringify(data);
-      res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
-      res.end(body);
-    },
+    parseJsonBody,
+    sendJson,
   });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
-    const handled = await handler(req, res, url.pathname, url.searchParams);
+    let handled = await handler(req, res, url.pathname, url.searchParams);
+    if (!handled) {
+      handled = await extHost.handleApiRoute(req, res, url.pathname, url.searchParams);
+    }
     if (!handled) {
       res.writeHead(404).end("Not found");
     }

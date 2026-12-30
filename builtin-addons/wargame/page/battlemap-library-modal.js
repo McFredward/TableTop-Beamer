@@ -14,7 +14,7 @@ import {
   formatFileSize,
   getVersionRootId,
   getVersionsForItem,
-} from "../../lib/domain/battlemap-library.js";
+} from "./domain/battlemap-library.js";
 
 const PREF_SORT_KEY = "tt-beamer.battlemap.sort.v1";
 

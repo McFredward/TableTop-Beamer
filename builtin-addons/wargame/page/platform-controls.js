@@ -17,20 +17,20 @@ import {
   normalizePlatformFeatures,
   toUnit,
   unitToBoard,
-} from "../../lib/domain/platform-board.js";
-import { pointInPolygon } from "../../lib/domain/occlusion-geometry.js";
-import { createLiveTableCameraController } from "../vision/live-table-camera.js";
+} from "../../../src/app/lib/domain/platform-board.js";
+import { pointInPolygon } from "../../../src/app/lib/domain/occlusion-geometry.js";
+import { createLiveTableCameraController } from "../../../src/app/runtime/vision/live-table-camera.js";
 import {
   DEFAULT_BATTLEMAP_CATEGORIES,
   filterAndSortBattlemaps,
   getVersionRootId,
   getVersionsForItem,
-} from "../../lib/domain/battlemap-library.js";
-import { resolveBoardBrushAnimations } from "../../lib/domain/brush-animations.js";
+} from "./domain/battlemap-library.js";
+import { resolveBoardBrushAnimations } from "../../../src/app/lib/domain/brush-animations.js";
 import { createBattlemapLibraryModal } from "./battlemap-library-modal.js";
 import { createBattlemapEditorModal } from "./battlemap-editor-modal.js";
-import "./brush-animation-editor.js";
-import "./ai-studio-settings.js";
+import "../../../src/app/runtime/ui/brush-animation-editor.js";
+import "../../../src/app/runtime/ui/ai-studio-settings.js";
 
 const BUILTIN_WARGAME_ID = "wargame";
 const LIVE_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
